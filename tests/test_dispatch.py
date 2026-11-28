@@ -483,6 +483,56 @@ def test_relaunch_sequential_reads_floor_from_contract(tmp_path,
     assert seen["min_vram"] == dispatch.PAIR_SEQ_MIN_VRAM
 
 
+def test_janitor_heals_terminal_truth_before_deadline(tmp_path, monkeypatch):
+    """A LANDED manifest is terminal truth — waiting the full pod
+    deadline (20h on an F1 run) only bills a parked pod (boot-revive
+    idles it; idle still costs). Past stale_after, the janitor probes
+    the lane and heals IMMEDIATELY; a quiet lane still obeys the
+    deadline (a live run owns it)."""
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    led = dispatch.Ledger(tmp_path / "state" / "ledger.db")
+    rid = led.create("train", {"domain": "q", "max_runtime": 3600 * 20},
+                     provider="runpod")
+    led.update(rid, state="running", instance_id="instT")
+    # 20 min old: past stale_after(900), LONG before the 20h deadline
+    led.db.execute("UPDATE runs SET created_at=? WHERE run_id=?",
+                   (time.time() - 1200, rid))
+    led.db.commit()
+    monkeypatch.setattr(dispatch, "reap",
+                        lambda p, **k: {"killed": [], "kept": []})
+
+    manifest = json.dumps({"status": "succeeded"}).encode()
+    seen = {"probed": []}
+
+    def vol_get(key):
+        seen["probed"].append(key)
+        return manifest if key.endswith("manifest.json") else None
+
+    monkeypatch.setattr(dispatch.storage, "vol_cfg",
+                        lambda: {"mount": "/data", "bucket": "b",
+                                 "dc": "EU-RO-1"})
+    monkeypatch.setattr(dispatch.storage, "vol_get", vol_get)
+    healed = {}
+
+    def fake_resume(run_id, **kw):
+        healed[run_id] = kw
+        led.update(run_id, state="done")
+        return {"status": "succeeded", "terminated": True}
+
+    monkeypatch.setattr(dispatch, "resume", fake_resume)
+    out = dispatch.janitor_once("runpod", stale_after=900)
+    assert rid in healed, ("no early heal", out, seen)
+    assert any("manifest" in k for k in seen["probed"])
+
+    # quiet lane (no manifest): the deadline must NOT be jumped
+    led.db.execute("UPDATE runs SET state='running' WHERE run_id=?", (rid,))
+    led.db.commit()
+    monkeypatch.setattr(dispatch.storage, "vol_get", lambda k: None)
+    healed.clear()
+    out2 = dispatch.janitor_once("runpod", stale_after=900)
+    assert rid not in healed and out2["healed"] == []
+
+
 def test_watch_deadline_harvests_late_manifest(tmp_path, monkeypatch):
     """da62ed law: a passed deadline must not BLIND the harvest. A pod
     that published its manifest while nobody was watching is truth
@@ -561,6 +611,38 @@ def test_gate_prices_the_runtime_worst_case(tmp_path, monkeypatch, recipe):
     res2 = dispatch.submit("queer", recipe)     # default 1 h cap
     assert "QTRAIN_BUDGET" not in str(res2.get("error")), res2
     assert "capacity" in str(res2.get("error")).lower(), res2
+
+
+def test_subset_is_stable_ranked_and_distinct_from_mini(tmp_path,
+                                                        monkeypatch,
+                                                        recipe):
+    """F1 lever (658ab2 economics): subset=N selects N rows by STABLE
+    content-hash rank — deterministic across runs (byte-identical file),
+    NOT a first-N position slice; count lands near N; and mini+subset is
+    a shape contradiction refused, not silently resolved."""
+    puts = _vol_puts(tmp_path, monkeypatch)
+    rows = [json.dumps({"messages": [{"role": "user", "content": f"n{i}"}]})
+            for i in range(200)]
+    (tmp_path / "tmp/queer.jsonl").write_text("\n".join(rows))
+    r1 = dispatch.submit("queer", recipe, subset=40, dry=True)
+    assert not r1.get("error"), r1
+    sub = tmp_path / "tmp/queer.sub40.jsonl"
+    picked = sub.read_bytes()
+    n = len(picked.splitlines())
+    assert 20 <= n <= 70, n                     # ~40, hash-spread
+    spec = json.loads(dispatch.Ledger(tmp_path / "state" / "ledger.db")
+                      .get(r1["run_id"])["spec_json"])
+    assert spec["dataset_lines"] == n          # the count is the ROW's
+    r2 = dispatch.submit("queer", recipe, subset=40, dry=True)
+    assert sub.read_bytes() == picked          # deterministic, no resample
+    # the slice is NOT positional: a first-40 window would contain only
+    # rows 0..39 — rank selection provably reaches past them (and the
+    # corpus is fixed, so this is deterministic, never flaky)
+    picked_lines = picked.decode().splitlines()
+    assert any(ln not in rows[:50] for ln in picked_lines if ln.strip())
+    # mini + subset together: refused
+    r3 = dispatch.submit("queer", recipe, mini=True, subset=40, dry=True)
+    assert "subset" in str(r3.get("error")).lower(), r3
 
 
 def test_unchanged_work_is_not_repurchased(tmp_path, monkeypatch, recipe):

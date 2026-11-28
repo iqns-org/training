@@ -112,6 +112,7 @@ def cmd_submit(args):
             overrides[k] = v
     res = dispatch.submit(
         args.domain, resolve_recipe(args.recipe), mini=args.mini,
+        subset=args.subset,
         overrides=overrides,
         pair=resolve_recipe(args.pair) if args.pair else None,
         pair_mode=args.pair_mode,
@@ -487,8 +488,14 @@ def build_parser():
                         "message states its code + burned-evidence run). "
                         "The bypass is recorded on the ledger row")
     s.add_argument("--mini", action="store_true",
-                   help=f"tiny dataset ({dispatch.MINI_LINES} rows, seq 256, 1 epoch) "
-                        "— lane validation, not a real training run")
+                   help=f"tiny dataset ({dispatch.MINI_LINES} rows, 1 epoch, "
+                        "the recipe's real window) — lane validation, "
+                        "not a training run (1ffca0: NEVER shrink the window)")
+    s.add_argument("--subset", type=int, default=0,
+                   help="stratified GEN SLICE: N rows by stable content-"
+                        "hash rank (holdout law family) — the cheap gen-0 "
+                        "anchor the weekly delta chain tops up; distinct "
+                        "from --mini (first-N validation shape)")
     s.add_argument("--override", action="append", metavar="K=JSON",
                    help="axolotl config override, repeatable")
     s.add_argument("--gpu", action="append", help="GPU id filter, repeatable")

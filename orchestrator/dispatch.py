@@ -778,8 +778,28 @@ def janitor_once(provider: str = "runpod", *, grace: int | None = None,
         deadline = (row["created_at"]
                     + int(spec.get("max_runtime") or 3600)
                     + max(stale_after, 120))
+        # TERMINAL TRUTH NEEDS NO DEADLINE: a published manifest means
+        # the job is OVER — waiting out the full pod runtime (20h for an
+        # F1 run) only lets a parked revived pod bill (v0.5.2 idles it;
+        # idle still costs). Past stale_after a LIVE watcher would have
+        # harvested a landed manifest already, so probing it is race-
+        # free: manifest present -> heal now; absent -> deadline rules.
         if time.time() < deadline:
-            continue                       # a live dispatch may still own it
+            if time.time() < row["created_at"] + max(stale_after, 120):
+                continue
+            raw = None
+            try:
+                if provider == "local":
+                    raw = storage.host_get(f"runs/{row['run_id']}/manifest.json")
+                elif provider == "runpod" and storage.vol_cfg():
+                    raw = storage.vol_get(f"runs/{row['run_id']}/manifest.json")
+                else:
+                    raw = storage.get_object(f"runs/{row['run_id']}/manifest.json")
+            except Exception:                                  # noqa: BLE001
+                raw = None
+            if raw is None:
+                continue          # still training (or lane quiet): the
+                                  # deadline is the honest wait
         if dry:
             out["healed"].append({"run_id": row["run_id"], "dry": True})
             continue
@@ -789,7 +809,10 @@ def janitor_once(provider: str = "runpod", *, grace: int | None = None,
                               "terminated": r2.get("terminated")})
         notify.emit("healed", row["run_id"], kind=row["kind"],
                     status=r2.get("status"),
-                    note="janitor: stale claim past pod deadline")
+                    note="janitor: terminal lane manifest harvested "
+                         "before pod deadline"
+                    if time.time() < deadline else
+                    "janitor: stale claim past pod deadline")
     return out
 
 
@@ -798,7 +821,8 @@ def _sha(path: Path) -> str:
 
 
 def prepare_dataset(domain: str, mini: bool = False,
-                    vol: dict | None = None) -> tuple[str, Path, str, int, dict | None]:
+                    vol: dict | None = None,
+                    subset: int = 0) -> tuple[str, Path, str, int, dict | None]:
     """Run corpus expansion (via prepare-domain), upload to the lane, return
     (key, local_path, sha256, lines, holdout|None). vol=None -> presign lane;
     vol dict -> volume lane; vol["local"] set -> host lane.
@@ -807,7 +831,18 @@ def prepare_dataset(domain: str, mini: bool = False,
     train/~98% + holdout/~2% — stable across rounds, so cross-run eval
     trends compare apples to apples. The holdout trains on NOTHING and
     rides the payload as a sha-verified input feeding axolotl's
-    eval_dataset."""
+    eval_dataset.
+
+    SUBSET (F1 lever): N rows chosen by STABLE content-hash rank — the
+    holdout's own law family (membership is a function of the row's
+    bytes, never of position). first-N truncation (mini's shape) trains
+    whoever's sessions sort oldest: a biased slice, and 'mini' is meant
+    to be a validation shape, not a gen-0 strategy. A subset gen-0 is
+    the cheap anchor the weekly deltas then top up."""
+    if mini and subset:
+        raise ProviderError("mini (first-48 validation shape) and subset "
+                            "(stratified gen slice) are distinct shapes "
+                            "of cheap — pick one")
     subprocess.run([sys.executable, str(ROOT / "bin/prepare-domain"),
                     domain], check=True, capture_output=True, text=True)
     src = ROOT / "tmp" / f"{domain}.jsonl"
@@ -820,6 +855,18 @@ def prepare_dataset(domain: str, mini: bool = False,
         mini_path.write_text("\n".join(all_lines) + "\n")
         src = mini_path
         lines = len(all_lines)
+    elif 0 < subset:
+        all_rows = src.read_text().splitlines()
+        total = len(all_rows)
+        if subset < total:
+            limit = (subset / total) * (1 << 32)
+            keep = [ln for ln in all_rows
+                    if int(hashlib.sha256(ln.encode()).hexdigest()[:8],
+                           16) < limit]
+            sub_path = src.with_name(f"{domain}.sub{subset}.jsonl")
+            sub_path.write_text("\n".join(keep) + "\n")
+            src = sub_path
+            lines = len(keep)
     sha = _sha(src)
     if not lines:
         with open(src, "rb") as f:
@@ -1296,6 +1343,7 @@ def _prior_work(led: Ledger, wk: str) -> dict | None:
 
 
 def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
+           subset: int = 0,
            overrides: dict | None = None, provider: str = "runpod",
            gpus: list[str] | None = None, tier: str | None = None,
            dry: bool = False, max_runtime: int = 3600,
@@ -1428,7 +1476,7 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
                 + f" (bypass knowingly: force_guards="
                   f"{sorted({r['code'] for r in blocked})})")
         dataset_key, dataset_path, dataset_sha, dataset_lines, hold = \
-            prepare_dataset(domain, mini, vol)
+            prepare_dataset(domain, mini, vol, subset=subset)
         # --- train-job shaping: single vs co-tenant pair, gate by recipe ---
         train_cmd = "axolotl train /work/job/train.yaml"
         cfg_report: dict = {}

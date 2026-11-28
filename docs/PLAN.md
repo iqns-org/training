@@ -156,7 +156,7 @@ a deliberate compaction event later — the GENERATIONS design makes
 gen0-size a strategy choice, not a one-way door: deltas keep any gen
 current. Weekly delta run at 582 rows: ~$2-3, and DUP-POD makes the
 whole cron safely re-runnable.
-| D2 | budget raise | before full run | raise QTRAIN_BUDGET in .env with the measured estimate as the receipt (down-only knobs make this the honest path) |
+| D2 | budget raise | before full run | EXECUTED: topped up to $27.40, QTRAIN_BUDGET 5→20 (env act, receipt = this table). F1 CHOSEN: subset 5500, num_epochs 1, PRO 4500 Blackwell sequential pair, runtime 20h — gate-priced $16, expected ~$12. Full-corpus F2/F3 deferred until the O2 tier curve says size buys tier-2 |
 | D3 | FFT pilot | tier-2 stall at gen-0 | run `Qwen3.5-0.8B-fft.yaml` single-leg (gate/tooling already built) |
 | D4 | "all safety wired" claim | until O4.1 lands | janitor-cadence-bound is NOT wired; the plan's DoD #4 fails while pod-stop is inert — do not call the loop production-grade before the kill-test receipt |
 | D5 | corpora remote | disk is a single point | push corpora to Forgejo (recipes/tools are precious; rows are regenerable) — needs explicit user go, like every push |

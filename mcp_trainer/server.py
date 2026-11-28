@@ -226,7 +226,9 @@ PIPELINE DEFAULTS (stage/budget audit, 2026-11-27 — read pipeline_report())
   loop); launches that arm a deadman without a kill endpoint journal
   'deadman_inert' instead of failing silently; and the janitor HEALS
   open rows past their pod deadline — harvest the lane's truth, else
-  close the row and terminate the zombie it claims. An unrun janitor is
+  close the row and terminate the zombie it claims. A LANDED manifest
+  heals IMMEDIATELY (terminal truth needs no deadline — a parked
+  revival bills while we wait). An unrun janitor is
   folklore: bin/supervise carries the timer.
 
 - Recovery rides the CONTRACT (9ddeb5): relaunch reads the pair shape
@@ -457,6 +459,7 @@ def list_recipes(domain: str | None = None) -> dict:
 
 @mcp.tool
 def submit_training(domain: str, recipe: str, mini: bool = True,
+                    subset: int = 0,
                     overrides: dict | None = None,
                     gpus: list[str] | None = None, tier: str | None = None,
                     max_runtime: int = 3600, max_cost: float | None = None,
@@ -468,6 +471,11 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
     """Launch a full training cycle in the background; returns as soon as
     the run is registered (seconds). mini=True is a cheap lane-validation
     run (48 rows, 1 epoch) — ALWAYS pilot mini before a real spend.
+    subset=N: stratified GEN SLICE (N rows, stable content-hash rank —
+    the holdout law family). This is how gen-0 anchors cheaply when the
+    full corpus is a $90 run: ~5.5K rows ~= $15, and the weekly delta
+    chain tops up the distribution. mini and subset are mutually
+    exclusive shapes (validation vs slice).
     provider: runpod | local ($0 K8s Jobs).
     Budget: max_cost None = derived (runtime x rate); offers above the
     rate ceiling are never launched — waiting beats overbuying.
@@ -537,6 +545,7 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
         try:
             holder["result"] = dispatch.submit(
                 domain, recipe_path, mini=mini, overrides=overrides or {},
+                subset=subset,
                 gpus=gpus, tier=tier, max_runtime=max_runtime,
                 max_cost=max_cost, dry=dry, provider=provider,
                 pair=pair_path, force_guards=force_guards,
