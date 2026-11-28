@@ -799,3 +799,28 @@ named reasons, not vibes. The free, highest-value item is the
 RUNTIME FINGERPRINT in eval rows — a number that doesn't know its
 engine is a rumor. Open questions in doc §6 (llama.cpp GDN support
 state — the whole GGUF bet hinges on it; verify before harness code).
+
+IQIR V2 (2026-11-29, operator finding — CONFIRMED): the cognition
+corpus teaches the RETIRED v1 GraphIR face — counted across
+datasets/cognition: WORLD 67k (nl-to-ir 4,886 / repair 26,728 /
+diagnosis 20,901), READ/WRITE thousands, LEARN 0. Under v2 law
+(../iq grammar/iqir.ebnf, docs/spec/iqir.md, D673/D718) the v1 heads
+are GHOSTS refused BY NAME, files must root in `IQ g { }`, LEARN/
+UNLEARN is the sole write face, MATCH IN g { turtle } AS vars the
+read face, EXECUTE t [k=v] AS ?o the one door. Verdict: the user's
+suspicion is right; the language target for ALL new corpora is v2.
+What survives: every semantic lesson (one AST, one fate — v2 changes
+the text face only) — gold-diversity law, user-shape, verdict
+balance, census machinery are dialect-independent, so the r4 farm
+run still tests its declared levers; the r4 adapter's v1 face
+remains record-decodable until pre-0.4.0 deletion.
+Built today (farm-free): corpora `generate/iqir/pilot/` — 12 rooted
+v2 programs over the real domains + 3 negatives, ALL validated by
+`tools/iqir-check` linking the SHIPPED iq-ir crate (real parser =
+the oracle, L3-clean): 15/15 PASS, and the parser's refusal hints
+(WORLD opens no v2 item; exec IRIs need #fn/slash; ';' ends a
+pattern) are the design material for v2 diagnosis/repair families.
+r5 plan in corpora/generate/iqir/README.md: family gen gated by
+iqir-check, ir-to-nl v2 (the .iq.md sidecars are house style AND
+free seed pairs), diagnosis on REAL refusal codes, bench v3 with
+new ids (v1 lines stay for trend), gbnf from grammar/iqir.ebnf.
