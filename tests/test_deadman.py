@@ -126,6 +126,32 @@ def test_step_protocol(tmp_path):
     assert w.step(now=2120) is False
 
 
+def test_abandoned_alive_waits_until_stalled(tmp_path):
+    """F1 law (7a3551): a dead watcher must NOT condemn a living job.
+    Ping silent + step advancing -> WAIT; step frozen past stall -> FIRE
+    (the r2 hung-pod shape); manifest on lane -> FIRE at once (done +
+    abandoned = stop billing, no stall wait)."""
+    dm = _dm(tmp_path)
+    ping = tmp_path / "ping"
+    status = tmp_path / "status.json"
+    w = dm.Deadman(ping, grace=100, boot_grace=30, interval=15,
+                   progress=status, stall=300)
+    ping.write_bytes(b"t1")
+    assert w.step(now=1000) is False           # handshake
+    status.write_text(json.dumps({"step": 10, "state": "running"}))
+    assert w.step(now=1150) is False           # quiet, first evidence beat
+    status.write_text(json.dumps({"step": 20, "state": "running"}))
+    assert w.step(now=1300) is False           # step ADVANCED: alive
+    assert w.step(now=1450) is False           # inside the stall window
+    assert w.step(now=1600) is True            # frozen 300s: the r2 shape
+    # a later fresh step resets the stall clock (a resumed epoch is alive)
+    status.write_text(json.dumps({"step": 30, "state": "running"}))
+    assert w.step(now=1610) is False
+    # done + abandoned: the manifest alone justifies firing, immediately
+    (tmp_path / "manifest.json").write_text('{"status": "succeeded"}')
+    assert w.step(now=1620) is True
+
+
 def test_boot_grace_env(tmp_path, monkeypatch):
     dm = _dm(tmp_path)
     monkeypatch.delenv("DEADMAN_BOOT_GRACE_S", raising=False)

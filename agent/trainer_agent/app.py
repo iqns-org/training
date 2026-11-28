@@ -204,7 +204,8 @@ def _arm_deadman(runner: Runner, run: dict) -> None:
         import os as _os
         _os._exit(0)
 
-    Deadman(dest / "ping", log=lambda m: print(m, flush=True)).start(fire)
+    Deadman(dest / "ping", progress=dest / "status.json",
+            log=lambda m: print(m, flush=True)).start(fire)
 
 
 def _pod_stop_best_effort() -> bool:

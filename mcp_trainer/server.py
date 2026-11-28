@@ -238,6 +238,13 @@ PIPELINE DEFAULTS (stage/budget audit, 2026-11-27 — read pipeline_report())
   heals IMMEDIATELY (terminal truth needs no deadline — a parked
   revival bills while we wait). An unrun janitor is
   folklore: bin/supervise carries the timer.
+- ABANDONED IS NOT STALLED (7a3551: the watchdog SIGTERM'd a healthy
+  F1 run at 2.25 s/it, step 1500/2485, because the CONTROLLER restarted
+  — routine here). The deadman now fires only on evidence, all content-
+  based: manifest on lane -> stop billing at once; job step advancing
+  -> WAIT out the silence (the janitor early-heal closes it when the
+  epoch lands); step frozen past DEADMAN_STALL_S (1800s) -> cancel +
+  finalize, the r2 hung-pod shape. Killing live work is not a fail-safe.
 
 - Recovery rides the CONTRACT (9ddeb5): relaunch reads the pair shape
   (configs[]) off the lane payload, so the VRAM floor applies on the
