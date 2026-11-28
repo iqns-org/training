@@ -207,6 +207,14 @@ PIPELINE DEFAULTS (stage/budget audit, 2026-11-27 — read pipeline_report())
   the 60-min profile priced a 104-hour job as $0.77); mini stays on the
   smoke profile (f44f27's other edge: over-pricing starves the cheap
   validation lane), and stages stay profile-kill-consistent.
+- IMPORT-ORDER LAW (81d85e): budget snapshots its knobs at module
+  import, so budget.py loads the .env ITSELF before reading — an
+  operator's QTRAIN_BUDGET=20 in the file was invisible to a CLI that
+  imported budget before calling load_dotenv(), and a legal $16 launch
+  died as "QTRAIN_BUDGET $5.00". Env file visible at import everywhere;
+  process env and knob_set writes still win (load is non-clobbering).
+  Regression-pinned by a SUBPROCESS test — in-process can never prove
+  an import-order property.
 - Remote tuning has a surface: fleet_settings (read values + provenance)
   and knob_set (audited writes). Whitelist exhaustive; money ceilings
   and rate caps DOWNWARD-only over the API, safety floors UPWARD-only —

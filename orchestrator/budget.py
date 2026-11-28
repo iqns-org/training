@@ -26,7 +26,17 @@ import os
 import statistics
 from pathlib import Path
 
-from .config import ROOT
+from .config import ROOT, load_dotenv
+
+# IMPORT-ORDER LAW (81d85e): module import snapshots these numbers, so
+# the env file must be loaded BEFORE any of them are read — the CLI
+# imports budget at module top and calls load_dotenv() later in main(),
+# which silently ran the operator's raise from .env past a frozen
+# default (gate said $5.00 while .env said 20). load_dotenv does not
+# clobber existing env, so process env (knob_set writes, systemd
+# Environment=) still wins over the file. Idempotent: callers that
+# load first pay nothing.
+load_dotenv()
 
 MARGIN = float(os.environ.get("QTRAIN_BUDGET_MARGIN", "1.5"))
 TOTAL = float(os.environ.get("QTRAIN_BUDGET", "5.0"))       # concurrent est.

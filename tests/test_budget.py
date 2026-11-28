@@ -12,6 +12,44 @@ class Offer:
         self.vram_gb, self.secure = vram_gb, secure
 
 
+def test_budget_import_sees_the_dotenv_file():
+    """81d85e regression (import-order law): a FRESH process that only
+    does `import budget` must see QTRAIN_BUDGET from the repo .env —
+    the CLI imported budget before calling load_dotenv(), so the
+    operator's raise-to-20 was invisible and a $16 F1 launch was
+    refused as 'QTRAIN_BUDGET $5.00'. Subprocess is the honest probe:
+    in-process the module is already frozen; and the ambient copy of
+    the var is REMOVED so the test proves file->module, not env->module."""
+    import os
+    import subprocess as sp
+    import sys
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[1]
+    want = "5.0"
+    env_file = repo / ".env"
+    if env_file.is_file():
+        for ln in env_file.read_text().splitlines():
+            if ln.strip().startswith("QTRAIN_BUDGET="):
+                want = ln.split("=", 1)[1].strip()
+    env = {k: v for k, v in os.environ.items() if k != "QTRAIN_BUDGET"}
+    out = sp.run([sys.executable, "-c",
+                  "from orchestrator import budget; print(budget.TOTAL)"],
+                 capture_output=True, text=True, cwd=str(repo), env=env)
+    assert out.returncode == 0, out.stderr
+    assert abs(float(out.stdout.strip()) - float(want)) < 0.01, \
+        (out.stdout, want)
+
+
+def test_aggregate_gate_blocks_over_budget():
+    # explicit total= : the gate's DEFAULT now follows the repo .env
+    # (81d85e fix), so a test that assumed the module-level 5.0 would
+    # be reading the machine, not the contract. Isolate it.
+    assert budget.aggregate_gate([], 0.375, total=5.0) is None
+    # exact sum of open ests + this one crosses the cap
+    why = budget.aggregate_gate([0.375] * 20, 0.375, total=5.0)
+    assert why and "aggregate budget" in why
+
+
 def test_estimate_is_rate_x_mins_x_margin():
     # awq est 25 min at $0.60/hr, margin 1.5 -> 0.6*25/60*1.5 = 0.375
     assert budget.estimate(0.60, "awq") == pytest.approx(0.375)
@@ -59,14 +97,6 @@ def test_fits_empty_when_nothing_within_ceiling():
     pool = [Offer("B200", 7.99, 180)]
     ok, best = budget.fits(pool, 10, 0.80)
     assert ok == [] and best == 7.99    # surfaced to caller as a wait/raise
-
-
-def test_aggregate_gate_blocks_over_budget():
-    # empty opens: this run's est alone is far under the default $5
-    assert budget.aggregate_gate([], 0.375) is None
-    # exact sum of open ests + this one crosses the cap
-    why = budget.aggregate_gate([0.375] * 20, 0.375)
-    assert why and "aggregate budget" in why
 
 
 def test_balance_gate_keeps_reserve():

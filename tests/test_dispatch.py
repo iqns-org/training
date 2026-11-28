@@ -68,6 +68,13 @@ def test_render_config_preference_lane(tmp_path):
 
 def test_submit_dry_stages_objects(tmp_path, monkeypatch, fake_s3, recipe):
     monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    # LANE DETERMINISM (81d85e fallout): the repo .env is now visible at
+    # import (budget self-loads it) — on a box with a volume configured
+    # this presign test must not silently ride the volume lane.
+    for k in ("RUNPOD_VOLUME_ID", "RUNPOD_S3_ACCESS_KEY",
+              "RUNPOD_S3_SECRET_KEY", "RUNPOD_S3_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(dispatch.storage, "vol_cfg", lambda: None)
     (tmp_path / "tmp").mkdir()
     (tmp_path / "tmp/queer.jsonl").write_text("\n".join(['{"m":1}'] * 60))
     monkeypatch.setattr(dispatch.subprocess, "run", lambda *a, **k: None)
