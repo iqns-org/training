@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# nl-ir comparison eval — LAN-gated runner (nano0 serves the models).
+# Runs BOTH arms (cognition adapter + base control on :8000/:8001) via
+# the SAME instrument as the opencode tier frame, records into the evals
+# ledger, so `qtrain evals` shows the comparison in one table.
+#
+# Install next to the janitor line:
+#   */15 * * * * /media/me/developer/cogs/training/bin/eval-nlir >> /tmp/qtrain-eval-nlir.log 2>&1
+# Idempotent by design: marker file = ran once per pairs generation;
+# unreachable LAN = silent no-op exit 0 (it will fire when nano0 returns).
+set -uo pipefail
+cd "$(dirname "$0")/.."
+NANO=me@nano0.lan
+PAIRS=tmp/nlir-pairs
+MARK=tmp/nlir-eval.done
+
+# LAN gate: only proceed when the serve host answers
+curl -s --max-time 5 http://nano0.lan:8000/v1/models >/dev/null 2>&1 || exit 0
+[ -f "$MARK" ] && exit 0
+
+# pairs from the corpora expander (read-only use of peer tooling)
+if [ ! -d "$PAIRS" ]; then
+    .venv/bin/python bin/ir-scenarios all --out "$PAIRS" >/dev/null 2>&1
+fi
+[ -d "$PAIRS" ] || exit 0
+
+TS=$(date +%Y%m%d-%H%M)
+for PORT in 8000 8001; do
+    MODEL=$(curl -s --max-time 5 "http://nano0.lan:$PORT/v1/models" \
+        | python3 -c "import sys,json;print(json.load(sys.stdin)['data'][0]['id'])" 2>/dev/null)
+    [ -n "$MODEL" ] || continue
+    .venv/bin/python evals/nlir_eval.py --pairs "$PAIRS" \
+        --url "http://nano0.lan:$PORT" --model "$MODEL" \
+        --per-family 8 --record \
+        --out "evals/last/nlir-$PORT-$TS.json" 2>&1 | tail -2
+done
+mkdir -p evals/last 2>/dev/null
+touch "$MARK"
+echo "nl-ir comparison eval recorded $(date)"
