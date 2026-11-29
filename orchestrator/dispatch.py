@@ -1834,9 +1834,33 @@ STAGE_SPECS = {
             # (F1 trained on RTX PRO 4500, bfa979 scored on PRO 4000) —
             # replacing a measured-working torch is the clobbering kind
             # of fix this repo keeps logging.
+            # Trainer image: arch-aware transformers (5.22.0, axolotl's
+            # own pin — proven by F1) but NO pip in the venv (597cf1:
+            # 'sh: 1: pip: not found'; 576ec5: '/workspace/axolotl-venv/
+            # bin/python: No module named pip'). ensurepip bootstraps it
+            # (52e877: 'Successfully installed pip-25.0.1' — WORKED).
+            # THE RANGE IMPOSSIBILITY, measured 2026-11-29:
+            #  - llmcompressor latest stable = 0.15.0 (PyPI), requiring
+            #    'transformers>=5.15,<=5.21';
+            #  - qwen3_5 is ABSENT in transformers v5.21.0 (raw-github
+            #    404 on modeling_/configuration_ files); the arch needs
+            #    the image-native 5.22.0;
+            #  - so NO supported combination loads qwen3.5 — installing
+            #    any release the supported way downgrades transformers
+            #    below the arch floor and the venv self-collides (52e877:
+            #    pinned 0.11.0 [the postproc image's baked fossil] ->
+            #    tf 4.57.6 + torch 2.11 -> 'StrictDataclassFieldValidation
+            #    Error' on import, 122-line log, zero output).
+            # This prelude probes the ONE-MAJOR-OVER escape hatch:
+            # 0.15.0 --no-deps, so pip cannot touch the image's coherent
+            # tf-5.22 stack. Verdict lands in the FIRST log lines (stack
+            # echo ~2s after boot). Registry (corpora
+            # recipes/_families.yaml awq) flips to true (this run's
+            # evidence) or false (this run's death) on the result.
+            # 6709e3 law honored: pinned, not floating.
             "prelude": "python -m ensurepip --upgrade 2>&1 | tail -1;"
-                       " python -m pip install --no-cache-dir -q"
-                       " llmcompressor==0.11.0 && python -c 'import"
+                       " python -m pip install --no-cache-dir -q --no-deps"
+                       " llmcompressor==0.15.0 && python -c 'import"
                        " transformers, llmcompressor; print(\"stack:\","
                        " transformers.__version__, llmcompressor.__version__)'",
             "max_price_hr": 0.80,
