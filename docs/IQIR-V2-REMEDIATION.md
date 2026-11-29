@@ -64,16 +64,18 @@ own previous lines):
 | `CRON` | `E-SYNTAX-ITEM` — "opens no v2 item" (unruled heads refuse) |
 | `RESUME <urn>` bare | `E-SYNTAX-RESUME` — needs a quoted execution id |
 | `BEGIN … COMMIT` | lowers to v1 `GraphAsserts` (rc=0) |
-| duplicate `@PREFIX my:` (pragmas before root, fixture style) | `E-SYNTAX-PREFIX-REDEF` — "redefines prefix" (the @-pragma form is legal; redefinition is its own error) |
-| duplicate `@PREFIX my:` INSIDE the root | `E-SYNTAX-PREFIX` — "PREFIX declarations must precede IQ" |
-| `PREFIX` (bare, no @) anywhere as lines before root | `E-SYNTAX-ITEM` — bare PREFIX-lines aren't pragma items (the fixture form is `@PREFIX`) |
+| `LEARN { a b c d . }` (4 terms) | `E-SYNTAX-EXPECT` | triple-arity code `E-SYNTAX-TRIPLE` exists in `crates/iq-vm/src` (source census) but NEVER fired at the inspect face in any probed shape |
+| duplicate `@PREFIX my:` before the root (fixture syntax) | **ACCEPTED (rc=0)** — the lexical PREFIX family (`PREFIX-DUP`/`PREFIX-REDEF`, in crates/iqir source) never fired at the inspect face in any probed form; prefix redefinition appears tolerated by this front — an open question for A1, not a law |
 | bare integers (`1`) as terms | `E-SYNTAX-TERM` — "bare integers are not valid" |
 | `BIND ?x = 1 .` (corpus shape) | `E-SYNTAX-EXPECT` "expected AS" / `E-BIND-002` form-dependent — v2 BIND is `BIND ?x AS …` |
 | `MATCH{…?u} RETURN ?v` (never bound) | `E-SCOPE-001` "not bound in program" |
 | bare `RETURN` of never-bound var (no MATCH) | ACCEPTED — the scope law is narrower than the corpus's `E2_UNBOUND` (its MOST-taught code, 2,456×) |
 | `LEARN { a b . }` (2 terms) | `E-SYNTAX-VALUE` |
 | `LEARN { a b c d . }` (4 terms) | `E-SYNTAX-EXPECT` |
-| `LEARN { my:a my:p my:c my:d . }` (4-term triple) | `E-SYNTAX-TRIPLE` "exactly 3, got 4" |
+| `LEARN { a b c d . }` (4-term triple) | `E-SYNTAX-EXPECT` "expected `.` or `{`" — inside LEARN the front reads positionally, arity checks are layer-dependent |
+| `MATCH { a b c d }` (4-term pattern) | **`E-SYNTAX-TRIPLE` "triple must have exactly 3, got 4"** — probed: real; my earlier probes used the LEARN shape and misattributed arity behavior |
+| duplicate `@PREFIX my:` before root (correct fixture syntax, no trailing dot) | **ACCEPTED (rc=0)** — the PREFIX lexical codes (`PREFIX-DUP`/`PREFIX-REDEF`) exist in `crates/iqir` source but were NEVER observed from `iq inspect` in any form probed; the duplicate-prefix line below stands as source-only |
+| `@PREFIX` with TRAILING DOT before root | `E-SYNTAX-ITEM` "must root in IQ <graph>" — a dot after the pragma breaks the root check entirely; the reader is SYNTAX-STRICT about directive form (a fixture-writing trap, not a language law) |
 | junk item heads (`foo bar baz`, `zzz yyy xxx`) | `E-SYNTAX-ITEM` "opens no v2 item" |
 
 **Caveats (corrected — a previous draft of this table claimed the
