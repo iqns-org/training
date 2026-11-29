@@ -58,6 +58,14 @@ marker is now success-gated so crashes retry).
    grammar docs and implementation DO drift (my own draft claimed
    "RESUME accepts rc=0" — the isolated probe disproved it; corrected
    here).
+
+4. **Verdict families exist — measure them as such.** equivalence,
+   repair and invalid-program golds are intentionally invalid programs
+   (the invalid text IS the answer) — my self-audit discovered this
+   from the oracle's refusal, and the instrument now skips T1 there.
+   Don't average the refusal away; don't force a verdict family into
+   a program-scoring grid — that's the lenient-schema disease at the
+   metric layer.
 4. **Round-trip is the IR→NL metric.** IR→NL has no single gold, but
    it has an inverse: NL→IR. Faithful prose re-serializes to the same
    graph; fluent-but-hallucinated prose does not. This turns the soft
