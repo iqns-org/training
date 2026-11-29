@@ -45,7 +45,15 @@ RESERVE = float(os.environ.get("QTRAIN_RESERVE", "2.0"))    # balance floor
 # merge: 12 was calibrated against the NO-OP era (c7cde2 forensics: the
 # peft merge moved zero bytes and finished in 9 min). A real merge
 # downloads base, applies ~186 fp32 deltas, saves+uploads ~1.5GB: 45.
-EST_MINUTES = {"merge": 45, "onnx": 20, "int8": 8, "awq": 25,
+# awq: 25 was a bare guess that the obs tail could never correct — its
+# samples were all pre-stamp small-model runs (4.9-6.9min, auto-retired
+# by EST_VERSION, correctly). 7060c3 MEASURED the qwen3.5 truth on a
+# $0.24/hr Ada: quantizing ran 24/24 layers at ~88.7s/it = 35.5min of
+# quantization ALONE, plus base download + 256-sample calibration
+# tokenization + save/upload ≈ 45min end-to-end (status.json progress
+# span: 34min to a fatal finalize). A 4B AWQ is ~2x — family scaling
+# is a known TODO in a per-kind table.
+EST_MINUTES = {"merge": 45, "onnx": 20, "int8": 8, "awq": 45,
                "train": 60, "smoke": 10}
 
 # CALIBRATION-CONTAMINATION LAW, as code (cb059d: no-op-era merge medians

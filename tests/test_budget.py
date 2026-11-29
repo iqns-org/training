@@ -51,8 +51,10 @@ def test_aggregate_gate_blocks_over_budget():
 
 
 def test_estimate_is_rate_x_mins_x_margin():
-    # awq est 25 min at $0.60/hr, margin 1.5 -> 0.6*25/60*1.5 = 0.375
-    assert budget.estimate(0.60, "awq") == pytest.approx(0.375)
+    # awq est 45 min (7060c3: 24 layers @ ~88.7s/it + calib + save —
+    # the old 25-min guess cap-killed a run that had finished its math)
+    # at $0.60/hr, margin 1.5 -> 0.6*45/60*1.5 = 0.675
+    assert budget.estimate(0.60, "awq") == pytest.approx(0.675)
     # unknown kind falls back to 30-min estimate
     assert budget.estimate(1.00, "mystery") == pytest.approx(0.75)
 
@@ -67,7 +69,7 @@ def test_margin_and_totals_are_env_overridable():
     try:
         assert budget.MARGIN == 2.0
         assert budget.TOTAL == 9.0
-        assert budget.estimate(0.60, "awq") == pytest.approx(0.60 * 25 / 60 * 2.0)
+        assert budget.estimate(0.60, "awq") == pytest.approx(0.60 * 45 / 60 * 2.0)
     finally:
         del os.environ["QTRAIN_BUDGET_MARGIN"]
         del os.environ["QTRAIN_BUDGET"]
@@ -108,9 +110,9 @@ def test_balance_gate_keeps_reserve():
 
 def test_observed_medians_replace_guesses(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "OBS_FILE", tmp_path / "obs.json")
-    assert budget.est_minutes("awq") == 25          # static until data
+    assert budget.est_minutes("awq") == 45          # static until data
     budget.record_observed("awq", 9.0)
-    assert budget.est_minutes("awq") == 25          # needs >=2 samples
+    assert budget.est_minutes("awq") == 45          # needs >=2 samples
     budget.record_observed("awq", 21.0)
     assert budget.est_minutes("awq") == 15.0        # median of the tail
     # train is deliberately excluded: recipe-driven, polluted by minis
@@ -146,7 +148,7 @@ def test_preflight_reports_without_launching(tmp_path, monkeypatch):
     out = dispatch.preflight("awq")
     assert out["candidates"] == [{"gpu": "A5000", "price_hr": 0.69,
                                   "vram_gb": 24}]     # B200 ceiling-culled
-    assert out["estimate"] == round(0.69 * 25 / 60 * budget.MARGIN, 2)
+    assert out["estimate"] == round(0.69 * 45 / 60 * budget.MARGIN, 2)
     assert out["decision"].startswith("launch A5000")
     assert out["balance"] == 9.0
     # read-only: the (fresh) ledger holds nothing — no run was registered
