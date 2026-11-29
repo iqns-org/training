@@ -42,6 +42,29 @@ quant; fp8 ONLY if AWQ disappoints AND a stage script exists —
 registry says untested, needs Ada/Hopper probe) → bench the QUANTIZED
 endpoint (never just the bf16) → register with lineage + tier scores.
 
+STATUS 2026-11-30 (F1 gen-0, all numbers lane-published):
+- holdout 0.8B: NLL 1.5927 vs base 2.1562 (-26.1%) [bfa979]
+- holdout 4B:   NLL 1.3273 vs base 1.8479 (-28.2%) [79d61b]
+- merge 0.8B: true (186/186 applied) [7a0bcf]; 4B: running [267033]
+- AWQ 0.8B: TRUE — W4A16 partial, 766MB vs 1.52GB [a12f10]; registry
+  flipped true (corpora 1eb60e7); 4B chain: merge lands → awq fires
+  (background chain on the real row id).
+- AWQ recipe (5 deaths mapped): trainer image + ensurepip +
+  --no-deps [llmcompressor==0.15.0 compressed-tensors==0.20.1
+  loguru]; the tf<=5.21 ceiling is paper, not code (echo proves
+  5.22.0+0.15.0 runs).
+- volume: 10GB -> 20GB (REST PATCH /v2/network-volumes/{id}
+  {"size":20}, lane drained) — this was the D8-adjacent "volume
+  call"; "finish it" took it.
+- serve/bench/register: BLOCKED on nano0 (host unresolvable since
+  Nov 29 — infra session's domain, not rebootable from here);
+  eval-nlir cron retries on its return.
+- laws proven in production during the chain: dup-stage gate (my own
+  triple-submit contained to ONE pod — 547a06/3b2fa1/713402 refused,
+  9dfe05 law holding); row-deadline (485a22) enforced correctly —
+  the ad4662 wire-death was MY contract sizing (90min default on a
+  4B leg), fixed by declaring holdout:45 + explicit ceilings.
+
 ### O2 — decision loop around the bench `[me; instrument is peer's]` — M
 Consume the peer's bench P0s (loader lint, engine preflight,
 full-answer sink — `3758120`); my surface adds:
