@@ -64,29 +64,28 @@ own previous lines):
 | `CRON` | `E-SYNTAX-ITEM` — "opens no v2 item" (unruled heads refuse) |
 | `RESUME <urn>` bare | `E-SYNTAX-RESUME` — needs a quoted execution id |
 | `BEGIN … COMMIT` | lowers to v1 `GraphAsserts` (rc=0) |
-| `LEARN { a b c d . }` (4 terms) | `E-SYNTAX-EXPECT` | triple-arity code `E-SYNTAX-TRIPLE` exists in `crates/iq-vm/src` (source census) but NEVER fired at the inspect face in any probed shape |
-| duplicate `@PREFIX my:` before the root (fixture syntax) | **ACCEPTED (rc=0)** — the lexical PREFIX family (`PREFIX-DUP`/`PREFIX-REDEF`, in crates/iqir source) never fired at the inspect face in any probed form; prefix redefinition appears tolerated by this front — an open question for A1, not a law |
-| bare integers (`1`) as terms | `E-SYNTAX-TERM` — "bare integers are not valid" |
-| `BIND ?x = 1 .` (corpus shape) | `E-SYNTAX-EXPECT` "expected AS" / `E-BIND-002` form-dependent — v2 BIND is `BIND ?x AS …` |
-| `MATCH{…?u} RETURN ?v` (never bound) | `E-SCOPE-001` "not bound in program" |
-| bare `RETURN` of never-bound var (no MATCH) | ACCEPTED — the scope law is narrower than the corpus's `E2_UNBOUND` (its MOST-taught code, 2,456×) |
-| `LEARN { a b . }` (2 terms) | `E-SYNTAX-VALUE` |
-| `LEARN { a b c d . }` (4 terms) | `E-SYNTAX-EXPECT` |
-| `LEARN { a b c d . }` (4-term triple) | `E-SYNTAX-EXPECT` "expected `.` or `{`" — inside LEARN the front reads positionally, arity checks are layer-dependent |
-| `MATCH { a b c d }` (4-term pattern) | **`E-SYNTAX-TRIPLE` "triple must have exactly 3, got 4"** — probed: real; my earlier probes used the LEARN shape and misattributed arity behavior |
-| duplicate `@PREFIX my:` before root (correct fixture syntax, no trailing dot) | **ACCEPTED (rc=0)** — the PREFIX lexical codes (`PREFIX-DUP`/`PREFIX-REDEF`) exist in `crates/iqir` source but were NEVER observed from `iq inspect` in any form probed; the duplicate-prefix line below stands as source-only |
-| `@PREFIX` with TRAILING DOT before root | `E-SYNTAX-ITEM` "must root in IQ <graph>" — a dot after the pragma breaks the root check entirely; the reader is SYNTAX-STRICT about directive form (a fixture-writing trap, not a language law) |
-| junk item heads (`foo bar baz`, `zzz yyy xxx`) | `E-SYNTAX-ITEM` "opens no v2 item" |
+| `LEARN { a b c d . }` (4 terms) | `E-SYNTAX-EXPECT` — positional read error | arity law is real but reported as EXPECT/TERM, never as a TRIPLE diagnostic |
+| `MATCH { a b c d }` (4 terms, either terminator) | `E-SYNTAX-TERM` — "`}`/`.` is not an IRI" | **`E-SYNTAX-TRIPLE` exists in `crates/iq-vm/src` but NEVER fired at the inspect face in any shape probed** — the earlier row claiming it "probed: real" was WRONG (corrected by this session's final probes; the message string was never observed anywhere) |
+| duplicate `@PREFIX my:` before root (no-dot fixture syntax) | **ACCEPTED (rc=0)** — `PREFIX-REDEF`/`PREFIX-DUP` are source strings, never observed; redefinition appears tolerated at this front — A1 open question, not a law |
+| dotted `@PREFIX my: <urn:a>.` before root | `E-SYNTAX-ITEM` — "must root in IQ <graph>": the dot breaks the directive, cascading into the root error (directive syntax IS strict) |
+| `@PREFIX` or bare `PREFIX` INSIDE the root | `E-SYNTAX-ITEM` — "opens no v2 item" (declarations are top-level) |
+| `MATCH { a my:p b }` non-var middle term patterns | (TERM/EXPECT per shape — see rows above) |
+| `IQ <urn:g> { WAIT 5 . ... }` | `E-SYNTAX-ITEM` — "`WAIT` is a retired v1 verb" — the retired-name list in the EBNF header IS enforced by the reader |
+| junk item heads (`foo bar baz`, `zzz yyy xxx`) | `E-SYNTAX-ITEM` — "opens no v2 item" |
 
-**Caveats (corrected — a previous draft of this table claimed the
-reader ACCEPTS nonsense under an IQ root; the decisive probe refuted
-it: every junk form above is refused. This doc's own correction
-discipline, applied to itself):**
-- The reader IS strict at the item/triple layer — validity-by-reader
-  is therefore a MEANINGFUL T1 gate. It is still not a SEMANTIC
-  oracle (scope law has open forms), so gold-F1 / round-trip still
-  accompany it — but the RFT filter's `valid_v2 AND F1 ≥ min` design
-  stands on stronger ground than the "accepts garbage" story implied.
+**Caveats (correction #2 applied — two drafts of this table claimed
+the reader ACCEPTS nonsense under an IQ root; the probes refuted it:
+`foo bar baz` → E-SYNTAX-ITEM, 2-term → VALUE, 4-term → EXPECT/TERM.
+The error was MINE, and it survived one correction round by naming
+codes that appear in crate SOURCES but never fire at the inspect
+face (TRIPLE in iq-vm; PREFIX-DUP/REDEF in iqir) — a name in a grep
+is not an observed behavior. Discipline updated: a code enters this
+table only with the probe shape that printed it, in parentheses:**
+- The reader IS strict at the item/triple/retired-verb layer —
+  `valid_v2` is therefore a MEANINGFUL T1 gate. It is still not a
+  SEMANTIC oracle (scope law has open forms: bare unbound RETURN
+  passes), so gold-F1 / round-trip accompany it; the RFT filter
+  `valid_v2 AND F1 ≥ min` stands on observed ground.
 - ROOT fires before LEXICAL: v1-shaped files report `E-SYNTAX-ITEM`
   before any deeper flaw surfaces. Verdict-family re-derivation (A1)
   must break programs ALREADY UNDER an `IQ` root to surface per-error
