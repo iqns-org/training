@@ -1841,6 +1841,9 @@ STAGE_SPECS = {
             # 'sh: 1: pip: not found', one minute, $0.00). Same
             # discipline as the holdout kind riding bare `python`.
             "prelude": "python -m pip install --no-cache-dir -q llmcompressor==0.11.0"
+                       " && python -c 'import transformers, llmcompressor;"
+                       " print(\"stack:\", transformers.__version__,"
+                       " llmcompressor.__version__)'"
                        " && if nvidia-smi --query-gpu=compute_cap --format=csv,noheader | grep -qE '^(10|11|12)'; then python -m pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cu128 torch; fi"},
 }
 
