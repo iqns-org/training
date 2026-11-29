@@ -185,9 +185,15 @@ whole cron safely re-runnable.
 
 ## Today's queue (after this doc)
 
-1. Smoke #6 verdict → D1 branch, estimate table for D2.
-2. Build O3.1 (`--delta` extractor mode) WHILE waiting — zero fleet
-   cost, unblocks the weekly cron.
-3. Draft O4.3 linter (recipe keys vs boot-dump schema fixture).
-4. Send O4.1 handoff (quadra.yaml line + .env pair) to the infra-
-   holding session — it is the only tranche I cannot land alone.
+1. F1 receipt (~14:00; watcher re-armed via `qtrain reconcile 4c7a3e`).
+2. **O7 — iqir/2.0 corpus remediation** (docs/IQIR-V2-REMEDIATION.md):
+   verdict PROVEN (E-SYNTAX-ITEM refusal live-probed; census: 78,590
+   WORLD{ in datasets/cognition alone). P1 = v2 mode of the T1 oracle
+   (`iq inspect`) — mine, small. P2 = template+regen+gbnf+holdout
+   rebase — COGNITION OWNER HANDOFF (the doc IS the brief). P3 = v2
+   corpus retrains ride the r5 tranche economics (~$0.54/round).
+   D8 decision: does P2 preempt F2 (full-corpus opencode gen) for the
+   next tranche dollars? The comparison evals (once nano0 answers)
+   decide — that's the whole point of the comparator.
+3. O3.1/O4.3 remain parked behind their receipts (delta run landed;
+   linter fixture v2 = dump schema from image, still open).
