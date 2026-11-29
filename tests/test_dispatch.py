@@ -998,6 +998,44 @@ def test_cli_parser_smoke():
     assert args.kind == "merge" and args.leg == "qwen3.5-4b"
 
 
+def test_dup_stage_gate(tmp_path, monkeypatch):
+    """DUP-STAGE LAW (9dfe05/7060c3): two AWQ pods booted on the SAME
+    merged input six seconds apart — the stage path had no work-identity
+    gate. (kind, from_run, leg, base) already open => refuse pre-row,
+    retrain=True bypasses on purpose."""
+    from orchestrator.ledger import Ledger
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    led = Ledger(tmp_path / "state" / "ledger.db")
+    led.create("stage", {"kind": "awq", "from_run": "m-1", "leg": "",
+                          "base_model": "Qwen/Qwen3.5-0.8B"},
+               provider="runpod")  # state 'submitted' -> BILLED
+    res = dispatch.submit_stage("awq", "m-1", base_model="Qwen/Qwen3.5-0.8B")
+    assert res.get("refused") == "dup-stage"
+    assert "already open" in res["error"]
+    # different kind, same input = not a dup
+    monkeypatch.setattr(dispatch.storage, "vol_cfg", lambda: None)
+    res = dispatch.submit_stage("onnx", "m-1")
+    assert res.get("refused") != "dup-stage"
+    # retrain bypasses the law knowingly
+    res = dispatch.submit_stage("awq", "m-1",
+                                base_model="Qwen/Qwen3.5-0.8B",
+                                retrain=True, dry=True)
+    assert res.get("refused") != "dup-stage"
+
+
+def test_net_blip_covers_server_disconnect():
+    """f24218 law: 'Server disconnected without sending a response' is
+    a transport blip, not a dead pod — it must route to the unwatched
+    branch (pod kept, janitor re-attaches), never to the failure branch
+    whose finally clause TERMINATES a healthy pod mid-work. The
+    classifier's keyword list was the bug; this pins it."""
+    assert dispatch._net_blip(
+        Exception("HTTPSConnectionPool(host='api.runpod.io'): "
+                  "Server disconnected without sending a response"))
+    assert dispatch._net_blip(
+        Exception("('Connection aborted.', RemoteDisconnected(...)"))
+
+
 def test_submit_lane_force_presign(tmp_path, monkeypatch, recipe, fake_s3):
     monkeypatch.setenv("RUNPOD_VOLUME_ID", "vol1")
     monkeypatch.setenv("RUNPOD_S3_ACCESS_KEY", "user_x")
