@@ -65,7 +65,7 @@ success-gated so crashes retry.
 
 Legend: [owner] · status · dependency
 
-### A — substrate: the v2 corpus migration [peer: templates+gbnf / me: regen+holdout+gates] · BLOCKED on peer handoff
+### A — substrate: the v2 corpus migration [peer: templates+gbnf / me: regen+holdout+gates] · A2 DONE (gate shipped, currently FAILS = remediation unlanded, as designed) · rest BLOCKED on peer handoff
 
 Brief: `docs/IQIR-V2-REMEDIATION.md`. This blocks every C item —
 training on v1 text now manufactures outputs the reader refuses.
@@ -96,7 +96,7 @@ green for program families; verdict families unchanged-by-design;
 prose families ([`:IR-surface`] markers) either verdict-mode or
 marker convention fixed — decided in A1, not averaged by the scorer.*
 
-### B — instrumentation [me] · B1 DONE, B2/B3-B5 startable
+### B — instrumentation [me] · B1 DONE, B2 DONE, B3 blocked (nano0), B4 deferred (after C2), B5 after A3
 
 - **B1 [done] Dual oracle + self-auditing families** (shipped,
   truth-table-probed: `--oracle v1|v2|both`, drift line, verdict
@@ -121,7 +121,7 @@ marker convention fixed — decided in A1, not averaged by the scorer.*
 *Exit gate: three-arm sweep JSON + ledger rows exist; NLIR-PLAN floor
 table populated with live numbers; round-trip implemented.*
 
-### C — the improvement loop [peer owns training rounds; this feeds it] · BLOCKED behind A (+ serve)
+### C — the improvement loop [peer owns training rounds; I feed it] · BLOCKED behind A + serve, EXCEPT C2-script (SHIPPED: `evals/rft_harvest.py`, selftest green)
 
 - **C1 [peer, DOING as R3] GBNF guided decoding (v2 grammar, after
   A4).** Attacks the measured floor first: the base control isn't
@@ -208,12 +208,14 @@ that is D8 revisited, decided by the comparison table, not advocacy.
   loudly at the A3 commit; the models keep value as persona/prose
   carriers and base controls until RFT rounds.
 
-## Now vs blocked (the honest cut)
+**Now vs blocked (the honest cut, updated 2026-11-29 evening)**
 
 | item | state |
 |---|---|
-| A2 vocabulary-gate mode, B2 code-alignment audit, C2 harvest script (plumbing) | startable today, $0, no network |
-| A1, A4 (templates, gbnf) | PEER — handoff doc delivered |
-| B3/C1/C2-runs, r3 adapter row | nano0 vLLM down — cron auto-retries |
-| A3, A5, B5 | after A1 (regen is only meaningful post-template-migration) |
-| B4 round-trip | after C2 delivers a usable nl→ir arm |
+| A2 vocabulary-gate mode | **SHIPPED** (`--gate`); first run = GATE FAIL by design (all program-family golds v1-rooted) — the check now quantifies A1 |
+| B2 code-alignment audit | **SHIPPED** (probe table in remediation doc; E0..E7 vs E-* sets measured, zero overlap, form-sensitivity caveats recorded) |
+| C2 harvest script | **SHIPPED** (`evals/rft_harvest.py --selftest` green; live run awaits serve + A3) |
+| A1, A4 (templates, gbnf) | PEER — handoff brief + measured code table delivered |
+| B3/C1/C2-runs, r3 adapter row | nano0 vLLM down — success-gated cron auto-retries |
+| A3, A5, B5 | after A1 |
+| B4 round-trip | after C2 delivers usable nl→ir arm |

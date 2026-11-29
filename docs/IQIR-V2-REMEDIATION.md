@@ -63,6 +63,39 @@ implementation drift, trust the probe):
 | `CRON` | `E-SYNTAX-ITEM` — "opens no v2 item" (unruled heads refuse) |
 | `RESUME <urn>` bare | `E-SYNTAX-RESUME` — needs a quoted execution id |
 | `BEGIN … COMMIT` | lowers to v1 `GraphAsserts` (rc=0) |
+| duplicate `PREFIX my:` (before root) | `E-SYNTAX-ITEM` — the ROOT LAW fires FIRST; lexical dup checks never see it (a v1-shaped file fails on ROOT, not DUP-PREFIX) |
+| bare integers (`1`) as terms | `E-SYNTAX-TERM` — "bare integers are not valid Graph IR terms" |
+| BIND-as-item | `E-SYNTAX-EXPECT` — "expected AS": v2 BIND is `BIND ?x AS …`, not the corpus's `BIND ?x = 1 .` shape |
+| out-of-scope var in RETURN | FORM-SENSITIVE: `MATCH{…?u} RETURN ?v` → **`E-SCOPE-001`** "not bound in program"; bare never-bound `RETURN ?x` → ACCEPTED. The reader's scope law is narrower than the corpus's `E2_UNBOUND` (its MOST-taught code, 2,456×) — probe each shape before teaching it |
+| effect-after-READ | `E-SYNTAX-EXPECT` "expected AS" on the READ-binding form; `MATCH{} LEARN{}` alone is ACCEPTED |
+| `IQ { foo bar baz }` | **ACCEPTED** — grammar is item-shaped; not semantic validation |
+
+**Caveats (probed, not assumed):**
+- The reader is a GRAMMAR+SCOPE gate, not an oracle: nonsense items
+  pass, some unbound-return shapes pass. T1-gate validity is NECESSARY
+  not SUFFICIENT — hence gold-F1 / round-trip always accompany it, and
+  the RFT filter is `valid_v2 AND triple-F1 ≥ min` (validity alone
+  would harvest garbage).
+- ROOT fires before LEXICAL: v1-shaped files always report
+  `E-SYNTAX-ITEM`, never their deeper flaws. Verdict-family re-derivation
+  (A1) must break programs ALREADY UNDER an `IQ` root to surface the
+  per-error codes the corpus should teach.
+- triples() was rewritten statement-aware (the v1-era line parser scored
+  v2 block-forms as empty sets = free 1.0 — the selftest caught it;
+  same silent-1.0 disease class as the lenient schema, in my own code).
+| duplicate `PREFIX my:` | `E-SYNTAX-DUP-PREFIX` (warn) + `E-SYNTAX-PREFIX-DUP` (error) |
+| bare integer as term | `E-SYNTAX-TERM` — "bare integers are not valid Graph IR terms" |
+| BIND as an item | `E-BIND-002` — "expected, got BIND" |
+| `RETURN` of unbound var | `E-SCOPE-001` — "not bound in program" |
+| garbage-but-IQ-rooted (`foo bar`) | ACCEPTED rc=0 — see caveat below |
+
+**Caveat found by probing:** `iq inspect` accepts nonsense under an
+`IQ` root (`IQ <x> { foo bar baz }` → rc=0). The reader is a
+GRAMMAR+SCOPE gate, not a semantic oracle — so T1-gate validity alone
+is NOT sufficiency; gold-F1 (or round-trip) is the real quality
+signal. An RFT filter that used validity only would harvest the
+nonsense; the shipped filter is `valid_v2 AND triple-F1 ≥ min`, and
+this row is why.
 
 ## 4. Phased remediation
 

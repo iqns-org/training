@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,20 +87,35 @@ def load_pairs(pairs_dir: Path, per_family: int, seed: int = 7):
     return out, modes
 
 
+TRIPLE_KW = re.compile(
+    r"^\s*(iq|learn|unlearn|match|return|begin|commit|rollback|resume|on|"
+    r"emit|execute|search|rank|filter|collect|bind|world|memory|read|"
+    r"write|assert|set|get|query|compile|compute|code|one|many|optional)\b",
+    re.I)
+
+
 def triples(text: str) -> set:
-    """Canonical triple multiset: strip PREFIX decls, trailing dots,
-    whitespace; one line per '.'-terminated statement."""
-    lines = []
-    for raw in text.splitlines():
-        s = raw.strip()
-        if not s or s.upper().startswith("PREFIX"):
+    """Canonical statement set, BLOCK-FORM aware (v2 golds put triples
+    INSIDE 'LEARN { … }' lines — a line-prefix parser silently produced
+    EMPTY sets and scored garbage-vs-garbage as F1 1.0; caught by the
+    selftest, fixed by design):
+    strip PREFIX lines, peel braces into newlines, split on the '.'
+    statement terminators the grammar uses, drop leading keywords,
+    normalize whitespace/case."""
+    text = re.sub(r"^\s*(PREFIX|@PREFIX|@PRAGMA)[^\n]*$", "",
+                  text, flags=re.I | re.M)
+    text = text.replace("{", "\n").replace("}", "\n")
+    out = set()
+    for stmt in text.split("."):
+        s = " ".join(stmt.split()).lower()
+        if not s:
             continue
-        s = s.rstrip(" ").rstrip(".").strip()
-        if s.upper() in ("WORLD {", "MEMORY {", "}", "WORLD{", "MEMORY{"):
-            continue
-        if s and TRIPLE.match(s):
-            lines.append(" ".join(s.lower().split()))
-    return set(lines)
+        s = TRIPLE_KW.sub("", s, count=1).strip()
+        s = re.sub(r"<[^>]*>", " ", s)          # IRI/urn literals
+        s = " ".join(s.split())
+        if s and not s.startswith('"'):
+            out.add(s)
+    return out
 
 
 def triple_f1(gold: str, out: str) -> float:
@@ -277,6 +293,14 @@ def main():
     ap.add_argument("--url", default=None)
     ap.add_argument("--model", default=None)
     ap.add_argument("--per-family", type=int, default=8)
+    ap.add_argument("--gate", action="store_true",
+                    help="A2 vocabulary gate: run every GOLD through the "
+                         "reader (iq inspect) and report per-family "
+                         "refusal census + codes. Exit 2 if a PROGRAM "
+                         "family's golds refuse (they teach vocab the "
+                         "reader will not accept); verdict families "
+                         "refusing is EXPECTED and exits 0. No network, "
+                         "no model — this audits the corpus, not a model.")
     ap.add_argument("--oracle", choices=["v1", "v2", "both"],
                     default="both",
                     help="T1 checker: v1 = ir-ast-sanity (legacy), "
@@ -292,6 +316,39 @@ def main():
     a = ap.parse_args()
     if a.selftest:
         return selftest()
+    if a.gate:
+        if not a.pairs:
+            ap.error("--gate needs --pairs")
+        pairs, _modes = load_pairs(a.pairs, a.per_family)
+        bad_families = []
+        for fam, ps in pairs.items():
+            if not ps:
+                continue
+            # verdict families INTENTIONALLY carry invalid golds — the
+            # gate only condemns PROGRAM families whose golds the live
+            # reader refuses (unruled/retired vocab in the corpus)
+            refuse = 0
+            codes = Counter()
+            for p in ps:
+                ok, errs = valid_v2(p["gold"])
+                if not ok:
+                    refuse += 1
+                    codes.update(errs or ["(no-code)"])
+            verdict = fam in ("equivalence", "repair", "invalid-program")
+            flag = "EXPECTED" if (verdict and refuse) else (
+                "FAIL" if refuse else "ok")
+            print(f"{fam:20} golds={len(ps):3} reader-refused={refuse:3}"
+                  f" {flag}  {dict(codes.most_common(3)) or ''}")
+            if refuse and not verdict:
+                bad_families.append(fam)
+        if bad_families:
+            print("GATE FAIL:", bad_families,
+                  "— program-family golds refused by the live reader "
+                  "(remediation A1 not landed / unruled vocab taught)",
+                  file=sys.stderr)
+            return 2
+        print("GATE PASS (program families reader-clean)")
+        return 0
     if not a.pairs or not a.url:
         ap.error("--pairs and --url are required (or --selftest)")
     pairs, modes = load_pairs(a.pairs, a.per_family)
