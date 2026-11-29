@@ -1819,32 +1819,31 @@ STAGE_SPECS = {
             "gpu": True, "needs_dataset": True,
             "image": "trainer",
             # 45efe0-class LAW, RE-PROVEN by 5a9084 (2026-11-29): the
-            # postproc image's transformers predates the qwen3.5 hybrid —
-            # AutoTokenizer on a merged tar dies 'Tokenizer class
-            # Qwen3_5Tokenizer does not exist'. The trainer image knows
-            # this generation (F1 trained on it) but lacks the compressor,
-            # hence the pinned prelude (6709e3 law: an unpinned pip rides
-            # whatever API drift exists at boot; the script's QM-field
-            # introspection matched 0.11.0, so pin exactly that).
+            # postproc image's transformers predates the qwen3.5 hybrid
+            # — AutoTokenizer on a merged tar dies 'Tokenizer class
+            # Qwen3_5Tokenizer does not exist'. Trainer image fixes the
+            # arch but ships NO pip IN THE VENV (597cf1: 'sh: 1: pip:
+            # not found' for bare pip; 576ec5: '/workspace/axolotl-venv/
+            # bin/python: No module named pip' for python -m pip) —
+            # ensurepip bootstraps pip INTO THE VERY INTERPRETER that
+            # runs the script (cross-interpreter installs would land in
+            # the wrong site-packages; --upgrade makes an old bundled
+            # pip usable). 6709e3 law: llmcompressor stays pinned to
+            # 0.11.0 — the QM-field introspection was written against
+            # it. NO cu128 swap: the trainer torch is Blackwell-proven
+            # (F1 trained on RTX PRO 4500, bfa979 scored on PRO 4000) —
+            # replacing a measured-working torch is the clobbering kind
+            # of fix this repo keeps logging.
+            "prelude": "python -m ensurepip --upgrade 2>&1 | tail -1;"
+                       " python -m pip install --no-cache-dir -q"
+                       " llmcompressor==0.11.0 && python -c 'import"
+                       " transformers, llmcompressor; print(\"stack:\","
+                       " transformers.__version__, llmcompressor.__version__)'",
             "max_price_hr": 0.80,
             # PRIOR, deliberately generous: calibration forward-passes the
             # base at full precision; 10 never met a 4B qwen3.5 (registry:
             # awq untested on the hybrid — the pilot corrects this number)
-            "min_vram": 16,
-            # cu128 swap on Blackwell only — datacenter sm_100 (compute
-            # 10.x) AND consumer sm_120 (12.x); baked cu124 lacks both.
-            # Guard skips the 3.5GB download on Ada/Ampere (530b30's
-            # B200 would now be rate-culled before launch anyway).
-            # 'python -m pip', NOT bare pip: the trainer image's
-            # interpreter is the axolotl venv — `python` is on PATH but
-            # no pip binary is (597cf1 died with a 1-line log:
-            # 'sh: 1: pip: not found', one minute, $0.00). Same
-            # discipline as the holdout kind riding bare `python`.
-            "prelude": "python -m pip install --no-cache-dir -q llmcompressor==0.11.0"
-                       " && python -c 'import transformers, llmcompressor;"
-                       " print(\"stack:\", transformers.__version__,"
-                       " llmcompressor.__version__)'"
-                       " && if nvidia-smi --query-gpu=compute_cap --format=csv,noheader | grep -qE '^(10|11|12)'; then python -m pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cu128 torch; fi"},
+            "min_vram": 16},
 }
 
 POSTPROC_PIN = ("ghcr.io/iqns-org/postproc"
@@ -2133,9 +2132,14 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
             if r["kind"] != "stage" or r["run_id"] == run_id:
                 continue
             rsp = json.loads(r.get("spec_json") or "{}")
+            # compare RESOLVED base (fam_base == what the row records),
+            # not the caller's raw arg: kinds without needs_base (awq
+            # since e4a105) pass base_model=None, and a raw-vs-resolved
+            # tuple comparison made the gate silently inert for the very
+            # case it was bought for.
             if (rsp.get("kind"), rsp.get("from_run"), rsp.get("leg") or "",
                 (rsp.get("base_model") or "").strip()) != (
-                    kind, from_run, leg, (base_model or "").strip()):
+                    kind, from_run, leg, fam_base):
                 continue
             if r["state"] in budget.BILLED:
                 err = (f"a {kind} stage on {from_run}"

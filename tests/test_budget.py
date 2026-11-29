@@ -51,9 +51,10 @@ def test_aggregate_gate_blocks_over_budget():
 
 
 def test_estimate_is_rate_x_mins_x_margin():
-    # awq est 45 min (7060c3: 24 layers @ ~88.7s/it + calib + save —
-    # the old 25-min guess cap-killed a run that had finished its math)
-    # at $0.60/hr, margin 1.5 -> 0.6*45/60*1.5 = 0.675
+    # awq est 45 min at $0.60/hr, margin 1.5 -> 0.6*45/60*1.5 = 0.675.
+    # NOT a measurement: no awq run has EVER completed on this family
+    # (5a9084 tokenizer-dead, 597cf1 pip-not-found, 576ec5 no-module-
+    # pip — each a one-line log). Labeled PRIOR until one lands.
     assert budget.estimate(0.60, "awq") == pytest.approx(0.675)
     # unknown kind falls back to 30-min estimate
     assert budget.estimate(1.00, "mystery") == pytest.approx(0.75)
