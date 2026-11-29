@@ -53,49 +53,53 @@ a TEXT-FACE change with the v1 runtime kept underneath; remediation is
 a GENERATION problem (templates, golds, gbnf, prompts, the T1 oracle),
 not a runtime one.
 
-Per-item reader behaviour (isolated probes — grammar prose and reader
-implementation drift, trust the probe):
+Per-item reader behaviour (isolated probes — grammar prose AND earlier
+draft claims drift; trust the probe, including probes that refute MY
+own previous lines):
 
-| construct | reader verdict |
+| construct | reader verdict (probed) |
 |---|---|
 | `WORLD {…}` root (v1) | `E-SYNTAX-ITEM` — must root in `IQ <graph> {…}` |
 | `IQ { LEARN/MATCH/RETURN/RESUME }` | rc=0 accepted |
 | `CRON` | `E-SYNTAX-ITEM` — "opens no v2 item" (unruled heads refuse) |
 | `RESUME <urn>` bare | `E-SYNTAX-RESUME` — needs a quoted execution id |
 | `BEGIN … COMMIT` | lowers to v1 `GraphAsserts` (rc=0) |
-| duplicate `PREFIX my:` (before root) | `E-SYNTAX-ITEM` — the ROOT LAW fires FIRST; lexical dup checks never see it (a v1-shaped file fails on ROOT, not DUP-PREFIX) |
-| bare integers (`1`) as terms | `E-SYNTAX-TERM` — "bare integers are not valid Graph IR terms" |
-| BIND-as-item | `E-SYNTAX-EXPECT` — "expected AS": v2 BIND is `BIND ?x AS …`, not the corpus's `BIND ?x = 1 .` shape |
-| out-of-scope var in RETURN | FORM-SENSITIVE: `MATCH{…?u} RETURN ?v` → **`E-SCOPE-001`** "not bound in program"; bare never-bound `RETURN ?x` → ACCEPTED. The reader's scope law is narrower than the corpus's `E2_UNBOUND` (its MOST-taught code, 2,456×) — probe each shape before teaching it |
-| effect-after-READ | `E-SYNTAX-EXPECT` "expected AS" on the READ-binding form; `MATCH{} LEARN{}` alone is ACCEPTED |
-| `IQ { foo bar baz }` | **ACCEPTED** — grammar is item-shaped; not semantic validation |
+| duplicate `@PREFIX my:` (pragmas before root, fixture style) | `E-SYNTAX-PREFIX-REDEF` — "redefines prefix" (the @-pragma form is legal; redefinition is its own error) |
+| duplicate `@PREFIX my:` INSIDE the root | `E-SYNTAX-PREFIX` — "PREFIX declarations must precede IQ" |
+| `PREFIX` (bare, no @) anywhere as lines before root | `E-SYNTAX-ITEM` — bare PREFIX-lines aren't pragma items (the fixture form is `@PREFIX`) |
+| bare integers (`1`) as terms | `E-SYNTAX-TERM` — "bare integers are not valid" |
+| `BIND ?x = 1 .` (corpus shape) | `E-SYNTAX-EXPECT` "expected AS" / `E-BIND-002` form-dependent — v2 BIND is `BIND ?x AS …` |
+| `MATCH{…?u} RETURN ?v` (never bound) | `E-SCOPE-001` "not bound in program" |
+| bare `RETURN` of never-bound var (no MATCH) | ACCEPTED — the scope law is narrower than the corpus's `E2_UNBOUND` (its MOST-taught code, 2,456×) |
+| `LEARN { a b . }` (2 terms) | `E-SYNTAX-VALUE` |
+| `LEARN { a b c d . }` (4 terms) | `E-SYNTAX-EXPECT` |
+| `LEARN { my:a my:p my:c my:d . }` (4-term triple) | `E-SYNTAX-TRIPLE` "exactly 3, got 4" |
+| junk item heads (`foo bar baz`, `zzz yyy xxx`) | `E-SYNTAX-ITEM` "opens no v2 item" |
 
-**Caveats (probed, not assumed):**
-- The reader is a GRAMMAR+SCOPE gate, not an oracle: nonsense items
-  pass, some unbound-return shapes pass. T1-gate validity is NECESSARY
-  not SUFFICIENT — hence gold-F1 / round-trip always accompany it, and
-  the RFT filter is `valid_v2 AND triple-F1 ≥ min` (validity alone
-  would harvest garbage).
-- ROOT fires before LEXICAL: v1-shaped files always report
-  `E-SYNTAX-ITEM`, never their deeper flaws. Verdict-family re-derivation
-  (A1) must break programs ALREADY UNDER an `IQ` root to surface the
-  per-error codes the corpus should teach.
-- triples() was rewritten statement-aware (the v1-era line parser scored
-  v2 block-forms as empty sets = free 1.0 — the selftest caught it;
-  same silent-1.0 disease class as the lenient schema, in my own code).
-| duplicate `PREFIX my:` | `E-SYNTAX-DUP-PREFIX` (warn) + `E-SYNTAX-PREFIX-DUP` (error) |
-| bare integer as term | `E-SYNTAX-TERM` — "bare integers are not valid Graph IR terms" |
-| BIND as an item | `E-BIND-002` — "expected, got BIND" |
-| `RETURN` of unbound var | `E-SCOPE-001` — "not bound in program" |
-| garbage-but-IQ-rooted (`foo bar`) | ACCEPTED rc=0 — see caveat below |
-
-**Caveat found by probing:** `iq inspect` accepts nonsense under an
-`IQ` root (`IQ <x> { foo bar baz }` → rc=0). The reader is a
-GRAMMAR+SCOPE gate, not a semantic oracle — so T1-gate validity alone
-is NOT sufficiency; gold-F1 (or round-trip) is the real quality
-signal. An RFT filter that used validity only would harvest the
-nonsense; the shipped filter is `valid_v2 AND triple-F1 ≥ min`, and
-this row is why.
+**Caveats (corrected — a previous draft of this table claimed the
+reader ACCEPTS nonsense under an IQ root; the decisive probe refuted
+it: every junk form above is refused. This doc's own correction
+discipline, applied to itself):**
+- The reader IS strict at the item/triple layer — validity-by-reader
+  is therefore a MEANINGFUL T1 gate. It is still not a SEMANTIC
+  oracle (scope law has open forms), so gold-F1 / round-trip still
+  accompany it — but the RFT filter's `valid_v2 AND F1 ≥ min` design
+  stands on stronger ground than the "accepts garbage" story implied.
+- ROOT fires before LEXICAL: v1-shaped files report `E-SYNTAX-ITEM`
+  before any deeper flaw surfaces. Verdict-family re-derivation (A1)
+  must break programs ALREADY UNDER an `IQ` root to surface per-error
+  codes (this table's in-root rows are the pattern).
+- The corpus's `E0..E7_*` codes (E2_UNBOUND 2,456 · E6_UNREACHABLE
+  2,374 · E6_BAD_TIMEOUT 2,238 · E4_TYPE_MISMATCH 2,238 ·
+  E5_CARD_MISMATCH 2,162 · …, ~15,000 across generate/ + datasets)
+  have ZERO name-overlap with the reader's `E-SYNTAX-*`/`E-SCOPE-*`/
+  `E-BIND-*` set. The verdict families teach a DEAD LANGUAGE, not just
+  a dead syntax — re-derive golds by breaking v2 programs under a
+  root and harvesting real diagnostics, never by translating E0..E6.
+- `triples()` was rewritten statement-aware this session (the v1-era
+  line parser scored v2 block-forms as EMPTY sets → free F1 1.0 —
+  the selftest caught it in my own tooling; same silent-drop disease
+  class as the lenient schema, one layer closer to home).
 
 ## 4. Phased remediation
 
