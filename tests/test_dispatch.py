@@ -874,13 +874,21 @@ def test_submit_stage_validation(monkeypatch):
 
 
 def _pair_manifest():
-    # 4c7a3e layout: both legs under <slug>/ dirs, nothing at the root
-    return json.dumps({"artifacts": {
-        "qwen3.5-0.8b/adapter_config.json": {"size": 1},
-        "qwen3.5-0.8b/adapter_model.safetensors": {"size": 1},
-        "qwen3.5-4b/adapter_config.json": {"size": 1},
-        "qwen3.5-4b/adapter_model.safetensors": {"size": 1},
-    }}).encode()
+    # 4c7a3e layout: both legs under <slug>/ dirs, nothing at the root.
+    # REAL schema (agent finalize.manifest): top-level "files" list of
+    # {path,size,sha256} — the live manifest proved this the hard way
+    # (a fake using a dict-"artifacts" shape passed while the real
+    # pair read flat and leg-asserted).
+    return json.dumps({"files": [
+        {"path": "qwen3.5-0.8b/adapter_config.json", "size": 1,
+         "sha256": "0" * 64},
+        {"path": "qwen3.5-0.8b/adapter_model.safetensors", "size": 1,
+         "sha256": "0" * 64},
+        {"path": "qwen3.5-4b/adapter_config.json", "size": 1,
+         "sha256": "0" * 64},
+        {"path": "qwen3.5-4b/adapter_model.safetensors", "size": 1,
+         "sha256": "0" * 64},
+    ]}).encode()
 
 
 def test_submit_stage_pair_leg_gate(tmp_path, monkeypatch):
@@ -934,9 +942,10 @@ def test_submit_stage_flat_leg_refused(tmp_path, monkeypatch):
                         lambda: {"bucket": "v1", "mount": "/data",
                                  "dc": "EU-RO-1", "key": "k", "secret": "s",
                                  "endpoint": "e", "region": "EU-RO-1"})
-    flat = json.dumps({"artifacts": {"adapter_config.json": {"size": 1},
-                                     "adapter_model.safetensors":
-                                         {"size": 1}}}).encode()
+    flat = json.dumps({"files": [{"path": "adapter_config.json",
+                                  "size": 1, "sha256": "0" * 64},
+                                 {"path": "adapter_model.safetensors",
+                                  "size": 1, "sha256": "0" * 64}]}).encode()
     monkeypatch.setattr(dispatch.storage, "vol_get",
                         lambda k: flat if k.endswith("manifest.json")
                         else None)
@@ -963,9 +972,13 @@ def test_recipe_base_from_row_leg_resolution(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch, "ROOT", tmp_path)
     files = {"recipes/opencode/a-08b.yaml": "base_model: Qwen/Qwen3.5-0.8B\n",
              "recipes/opencode/a-4b.yaml": "base_model: Qwen/Qwen3.5-4B\n"}
-    monkeypatch.setattr(dispatch, "resolve_recipe",
-                        lambda rec: (tmp_path / rec).write_text(
-                            files[rec]) or tmp_path / rec)
+
+    def fake_resolve(rec):
+        p = tmp_path / rec
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(files[rec])
+        return p
+    monkeypatch.setattr(dispatch, "resolve_recipe", fake_resolve)
     assert dispatch._recipe_base_from_row(rid, "qwen3.5-4b") \
         == "Qwen/Qwen3.5-4B"
     assert dispatch._recipe_base_from_row(rid, "qwen3.5-0.8b") \

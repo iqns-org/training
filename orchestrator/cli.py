@@ -523,6 +523,11 @@ def build_parser():
     s.add_argument("kind", choices=sorted(dispatch.STAGE_SPECS))
     s.add_argument("--from-run", required=True, help="run id whose "
                     "artifacts.tar.gz is the input")
+    s.add_argument("--leg", default="",
+                   help="pair runs: the <slug>/ adapter subdir to stage "
+                        "(merge|holdout kinds); the base auto-resolves "
+                        "from that leg's recipe; unknown/missing leg on "
+                        "a pair input REFUSES with the choices")
     s.add_argument("--base", help="HF base model id (merge)")
     s.add_argument("--provider", default="runpod",
                    choices=available_providers())
