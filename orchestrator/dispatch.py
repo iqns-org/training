@@ -1816,7 +1816,17 @@ STAGE_SPECS = {
                 "image": "trainer", "required": ["holdout.json"],
                 "max_price_hr": 0.85},
     "awq": {"script": "quantize_awq.py", "required": ["config.json"],
-            "gpu": True, "needs_dataset": True, "max_price_hr": 0.80,
+            "gpu": True, "needs_dataset": True,
+            "image": "trainer",
+            # 45efe0-class LAW, RE-PROVEN by 5a9084 (2026-11-29): the
+            # postproc image's transformers predates the qwen3.5 hybrid —
+            # AutoTokenizer on a merged tar dies 'Tokenizer class
+            # Qwen3_5Tokenizer does not exist'. The trainer image knows
+            # this generation (F1 trained on it) but lacks the compressor,
+            # hence the pinned prelude (6709e3 law: an unpinned pip rides
+            # whatever API drift exists at boot; the script's QM-field
+            # introspection matched 0.11.0, so pin exactly that).
+            "max_price_hr": 0.80,
             # PRIOR, deliberately generous: calibration forward-passes the
             # base at full precision; 10 never met a 4B qwen3.5 (registry:
             # awq untested on the hybrid — the pilot corrects this number)
@@ -1825,7 +1835,11 @@ STAGE_SPECS = {
             # 10.x) AND consumer sm_120 (12.x); baked cu124 lacks both.
             # Guard skips the 3.5GB download on Ada/Ampere (530b30's
             # B200 would now be rate-culled before launch anyway).
-            "prelude": "if nvidia-smi --query-gpu=compute_cap --format=csv,noheader | grep -qE '^(10|11|12)'; then pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cu128 torch; fi"},
+            # The llmcompressor pin PRECEDES the arch swap (trainer
+            # image lacks it; a dict-level duplicate 'prelude' would
+            # silently DROP the first — single chain, no shadowing).
+            "prelude": "pip install --no-cache-dir -q llmcompressor==0.11.0"
+                       " && if nvidia-smi --query-gpu=compute_cap --format=csv,noheader | grep -qE '^(10|11|12)'; then pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cu128 torch; fi"},
 }
 
 POSTPROC_PIN = ("ghcr.io/iqns-org/postproc"

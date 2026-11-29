@@ -45,14 +45,17 @@ RESERVE = float(os.environ.get("QTRAIN_RESERVE", "2.0"))    # balance floor
 # merge: 12 was calibrated against the NO-OP era (c7cde2 forensics: the
 # peft merge moved zero bytes and finished in 9 min). A real merge
 # downloads base, applies ~186 fp32 deltas, saves+uploads ~1.5GB: 45.
-# awq: 25 was a bare guess that the obs tail could never correct — its
-# samples were all pre-stamp small-model runs (4.9-6.9min, auto-retired
-# by EST_VERSION, correctly). 7060c3 MEASURED the qwen3.5 truth on a
-# $0.24/hr Ada: quantizing ran 24/24 layers at ~88.7s/it = 35.5min of
-# quantization ALONE, plus base download + 256-sample calibration
-# tokenization + save/upload ≈ 45min end-to-end (status.json progress
-# span: 34min to a fatal finalize). A 4B AWQ is ~2x — family scaling
-# is a known TODO in a per-kind table.
+# awq: raised 25 -> 45 as a deliberately generous PRIOR for the real
+# pipeline (base download + 256-sample calibration forwards + W4A16
+# quant + ~0.5GB publish). RETRACTION, owned: a38256b justified 45 with
+# "24/24 layers @ 88.7s/it = 35.5min MEASURED" from 7060c3's run.log —
+# that log was NEVER recoverable: the pod died ~15s in at tokenizer
+# load (postproc transformers predates qwen3.5 — the 45efe0 class, now
+# pinned by moving awq to the trainer image), and the volume-full lane
+# blocked even its run.log upload (only a 0-byte .part exists). The obs
+# tail cannot self-correct either (all pre-stamp small-model samples,
+# v2-retired). 45 is a labeled prior; the first trainer-image pilot
+# replaces it with the real observation (median takes over at >=2).
 EST_MINUTES = {"merge": 45, "onnx": 20, "int8": 8, "awq": 45,
                "train": 60, "smoke": 10}
 
