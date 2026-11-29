@@ -46,10 +46,23 @@ the user's suspicion, confirmed.
 `../iq/crates/iqir/src/lower.rs` (T4): "**A v2 program executes only by
 landing on the v1 pipeline**" — LEARN lowers to v1 `GraphAsserts`,
 elided scopes materialize the header graph, sigils map onto v1 seats
-(L1–L3 laws, pinned in tests/lower.rs). So v2 is a TEXT-FACE change
-with the v1 runtime kept underneath; nothing about execution
-semantics needs relearning. Remediation is a GENERATION problem
-(templates, golds, gbnf, prompts, the T1 oracle), not a runtime one.
+(L1–L3 laws, pinned in tests/lower.rs). PROBED THIS SESSION:
+`BEGIN LEARN {…} COMMIT` through `iq inspect` → rc=0, AST shows
+`GraphAsserts` — the lowering claim is observed, not trusted. So v2 is
+a TEXT-FACE change with the v1 runtime kept underneath; remediation is
+a GENERATION problem (templates, golds, gbnf, prompts, the T1 oracle),
+not a runtime one.
+
+Per-item reader behaviour (isolated probes — grammar prose and reader
+implementation drift, trust the probe):
+
+| construct | reader verdict |
+|---|---|
+| `WORLD {…}` root (v1) | `E-SYNTAX-ITEM` — must root in `IQ <graph> {…}` |
+| `IQ { LEARN/MATCH/RETURN/RESUME }` | rc=0 accepted |
+| `CRON` | `E-SYNTAX-ITEM` — "opens no v2 item" (unruled heads refuse) |
+| `RESUME <urn>` bare | `E-SYNTAX-RESUME` — needs a quoted execution id |
+| `BEGIN … COMMIT` | lowers to v1 `GraphAsserts` (rc=0) |
 
 ## 4. Phased remediation
 

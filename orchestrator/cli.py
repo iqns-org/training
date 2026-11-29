@@ -150,7 +150,8 @@ def cmd_register(args):
 
 
 def cmd_reconcile(args):
-    res = dispatch.resume(run_id=args.run_id, poll=args.poll)
+    res = dispatch.resume(run_id=args.run_id, poll=args.poll,
+                          max_runtime=getattr(args, "max_runtime", 4 * 3600))
     _print(res)
     raise SystemExit(0 if res.get("status") in ("succeeded", None)
                      and not res.get("error") else 1)
@@ -560,6 +561,9 @@ def build_parser():
                         "(post-crash harvest + terminate)")
     s.add_argument("run_id", nargs="?")
     s.add_argument("--poll", type=int, default=30)
+    s.add_argument("--max-runtime", type=int, default=4 * 3600,
+                   help="fallback deadline when the row spec carries none "
+                        "(the 485a22 law keeps the ROW's value authoritative)")
     s.set_defaults(func=cmd_reconcile)
 
     s = sub.add_parser("progress", help="live heartbeat from the lane")

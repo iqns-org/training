@@ -40,4 +40,12 @@ for PORT in 8000 8001; do
     # the old script touched the marker anyway -> silent permanent skip)
     [ -s "evals/last/nlir-$PORT-$TS.json" ] && OK=1
 done
-[ "$OK" = "1" ] && touch "$MARK" && echo "nl-ir comparison eval recorded $(date)"
+if [ "$OK" = "1" ]; then
+    touch "$MARK"
+    echo "nl-ir comparison eval recorded $(date)"
+else
+    rm -f "$MARK"   # a crashed arm must RETRY next tick — the 10:15
+                    # lesson: unconditional touch turns a crash into a
+                    # permanent silent skip
+fi
+exit 0

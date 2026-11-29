@@ -25,14 +25,16 @@ and opencode rows side by side: THE COMPARISON, one table.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FAMILIES = ("nl-to-ir", "equivalence", "program-completion",
+FAMILIES = ("nl-to-ir", "ir-to-nl", "equivalence", "program-completion",
             "program-transform", "repair", "invalid-program")
 TRIPLE = re.compile(r"^\s*(my:|ai:|rdf:|PREFIX|\w+:)")
 
@@ -136,24 +138,80 @@ def valid_ir(text: str) -> tuple[bool, list]:
     return bool(rec["valid"]), rec.get("errors", [])
 
 
+# v2 reader contract, LIVE-PROBED 2026-11-29. (The earlier commit
+# message claimed 'iq run --check' — no such flag exists; corrected
+# here with the measured truth table, house precedent d477af6: one
+# correction, the measured one. The real verb is 'iq inspect <file>'.)
+#   IQ-rooted valid    -> rc=0, '-- ast (N items) --', no E- records
+#   IQ-rooted invalid  -> rc=1, E-SYNTAX-ITEM (e.g. '`CRON` opens no v2
+#                          item' — unruled heads refuse BY NAME)
+#   v1 WORLD-rooted    -> rc=1, E-SYNTAX-ITEM 'a v2 file must root in an
+#                          IQ <graph> { ... } declaration' + the
+#                          remediation recipe ships in the hint
+#   unknown extension  -> rc=1 'unknown file type': inspect keys on the
+#                          FILE EXTENSION not content — temp MUST be .iq
+    # score() speaks both oracle names; valid_ir stays the legacy alias
+valid_v1 = valid_ir
+
+
+# v2 reader contract, LIVE-PROBED 2026-11-29. (The earlier commit
+# message claimed 'iq run --check' — no such flag exists; corrected
+# here with the measured truth table, house precedent d477af6: one
+# correction, the measured one. The real verb is 'iq inspect <file>'.)
+#   IQ-rooted valid    -> rc=0, '-- ast (N items) --', no E- records
+#   IQ-rooted invalid  -> rc=1, E-SYNTAX-ITEM (e.g. '`CRON` opens no v2
+#                          item' — unrulled heads refuse BY NAME)
+#   v1 WORLD-rooted    -> rc=1, E-SYNTAX-ITEM 'a v2 file must root in an
+#                          IQ <graph> { ... } declaration' + the
+#                          remediation recipe ships in the hint
+#   unknown extension  -> rc=1 'unknown file type': inspect keys on the
+#                          FILE EXTENSION not content — temp MUST be .iq
+IQ_BIN = Path.home() / "bin" / "iq"
+
+
+def valid_v2(text: str) -> tuple[bool, list]:
+    """The REAL reader's verdict via 'iq inspect' — never 'run': run
+    executes and MUTATES the store a scorer must not touch."""
+    fd, path = tempfile.mkstemp(suffix=".iq")
+    try:
+        with os.fdopen(fd, "w") as tf:
+            tf.write(text)
+        p = subprocess.run([str(IQ_BIN), "inspect", path],
+                           capture_output=True, text=True, timeout=30)
+    finally:
+        os.unlink(path)
+    blob = p.stdout + p.stderr
+    if "unknown file type" in blob or p.returncode not in (0, 1):
+        raise RuntimeError("iq inspect contract drifted: rc=%s out=%r"
+                           % (p.returncode, blob[:160]))
+    ok = p.returncode == 0 and "-- ast" in p.stdout
+    # E-records live on STDERR for refusals (probed: stdout empty, rc=1)
+    errs = re.findall(r'"code"\s*:\s*"(E-[A-Z0-9-]+)"', blob)
+    return ok, errs
+
+
 def chat(url: str, model: str, prompt: str, system: str | None) -> str:
     msgs = ([{"role": "system", "content": system}] if system else []) \
         + [{"role": "user", "content": prompt}]
     req = urllib.request.Request(
         url.rstrip("/") + "/v1/chat/completions",
         data=json.dumps({"model": model, "messages": msgs,
-                         "temperature": 0.0, "max_tokens": 512}),
+                         "temperature": 0.0,
+                         "max_tokens": 512}).encode(),
         headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read())["choices"][0]["message"]["content"]
 
 
-def score(pairs, responder, label, modes=None) -> dict:
+def score(pairs, responder, label, modes=None, oracle="both") -> dict:
     rows, by_fam = [], {}
     modes = modes or {}
+    check_v1 = oracle in ("v1", "both")
+    check_v2 = oracle in ("v2", "both")
+    disagree = 0
     for fam, ps in pairs.items():
         is_program = modes.get(fam, "program") == "program"
-        t1 = t2 = n = 0
+        t1 = t1v2 = t2 = n = 0
         for p in ps:
             try:
                 out = responder(p)
@@ -161,24 +219,39 @@ def score(pairs, responder, label, modes=None) -> dict:
                 rows.append({"family": fam, "id": p["id"],
                              "error": str(e)[:120]})
                 continue
-            ok = valid_ir(out)[0] if is_program else None
+            v1 = valid_v1(out)[0] if (is_program and check_v1) else None
+            v2 = valid_v2(out)[0] if (is_program and check_v2) else None
+            if v1 is not None and v2 is not None and v1 != v2:
+                disagree += 1
             f1 = triple_f1(p["gold"], out)
             n += 1
-            t1 += bool(ok)
+            t1 += bool(v1)
+            t1v2 += bool(v2)
             t2 += f1
             rows.append({"family": fam, "id": p["id"], "q": p["prompt"][:60],
-                         "valid": ok, "match": round(f1, 3)})
+                         "valid": v1, "valid_v2": v2,
+                         "match": round(f1, 3)})
         by_fam[fam] = {"mode": modes.get(fam, "program"), "n": n,
-                       "t1": round(t1 / n, 3) if (n and is_program) else None,
+                       "t1": (round(t1 / n, 3)
+                              if (n and is_program and check_v1) else None),
+                       "t1_v2": (round(t1v2 / n, 3)
+                                 if (n and is_program and check_v2)
+                                 else None),
                        "t2": round(t2 / n, 3) if n else None}
-    t1s = [f["t1"] for f in by_fam.values() if f["t1"] is not None]
-    t2s = [f["t2"] for f in by_fam.values() if f["t2"] is not None]
+    if check_v1 and check_v2 and disagree:
+        print("[oracle-drift] v1 and v2 disagree on T1 for %d outputs — "
+              "measure, don't assume the legacy oracle mirrors the reader"
+              % disagree, file=sys.stderr)
+    # t1 = v1-oracle mean over program families; t1_v2 same on the
+    # live reader. Verdict families contribute only T2.
+    def _mean(key):
+        vals = [f[key] for f in by_fam.values() if f.get(key) is not None]
+        return round(sum(vals) / len(vals), 3) if vals else None
     return {"model": label, "families": by_fam, "rows": rows,
             "summary": {"n": sum(f["n"] for f in by_fam.values()),
-                        "t1_valid_ir":
-                            round(sum(t1s) / len(t1s), 3) if t1s else None,
-                        "t2_gold_match":
-                            round(sum(t2s) / len(t2s), 3) if t2s else None}}
+                        "t1_valid_ir": _mean("t1"),
+                        "t1_valid_v2": _mean("t1_v2"),
+                        "t2_gold_match": _mean("t2")}}
 
 
 def selftest():
@@ -204,6 +277,11 @@ def main():
     ap.add_argument("--url", default=None)
     ap.add_argument("--model", default=None)
     ap.add_argument("--per-family", type=int, default=8)
+    ap.add_argument("--oracle", choices=["v1", "v2", "both"],
+                    default="both",
+                    help="T1 checker: v1 = ir-ast-sanity (legacy), "
+                         "v2 = live 'iq inspect' reader, both = both + "
+                         "drift line when they disagree")
     ap.add_argument("--record", action="store_true",
                     help="write summary into the evals ledger")
     ap.add_argument("--probe-first", action="store_true",
@@ -232,7 +310,7 @@ def main():
         return 2
     res = score(pairs, lambda p: chat(a.url, a.model or "", p["prompt"],
                                       p["system"]),
-                a.model or a.url, modes=modes)
+                a.model or a.url, modes=modes, oracle=a.oracle)
     print(json.dumps(res["summary"], indent=1))
     print(json.dumps(res["families"], indent=1))
     if a.out:

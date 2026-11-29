@@ -2420,8 +2420,8 @@ def preflight(kind: str = "train", *, provider: str = "runpod",
 
 
 IMAGE_PIN = ("ghcr.io/iqns-org/trainer"
-             "@sha256:1e9687af539ea0d041b6e9910d6dfd3ce40932ecc713d9abdd60e2e16e890609")
-IMAGE_TAG = "v0.5.2"
+             "@sha256:226d915dbe5dddc2db69caf3c159a827b8686e5ea9d6f6dd5450ab5bb872acec")
+IMAGE_TAG = "v0.5.3"
 
 
 def _image_ref() -> str:
