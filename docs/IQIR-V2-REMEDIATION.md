@@ -69,7 +69,6 @@ own previous lines):
 | duplicate `@PREFIX my:` before root (no-dot fixture syntax) | **ACCEPTED (rc=0)** — `PREFIX-REDEF`/`PREFIX-DUP` are source strings, never observed; redefinition appears tolerated at this front — A1 open question, not a law |
 | dotted `@PREFIX my: <urn:a>.` before root | `E-SYNTAX-ITEM` — "must root in IQ <graph>": the dot breaks the directive, cascading into the root error (directive syntax IS strict) |
 | `@PREFIX` or bare `PREFIX` INSIDE the root | `E-SYNTAX-ITEM` — "opens no v2 item" (declarations are top-level) |
-| `MATCH { a my:p b }` non-var middle term patterns | (TERM/EXPECT per shape — see rows above) |
 | `IQ <urn:g> { WAIT 5 . ... }` | `E-SYNTAX-ITEM` — "`WAIT` is a retired v1 verb" — the retired-name list in the EBNF header IS enforced by the reader |
 | junk item heads (`foo bar baz`, `zzz yyy xxx`) | `E-SYNTAX-ITEM` — "opens no v2 item" |
 
