@@ -57,6 +57,17 @@ RESERVE = float(os.environ.get("QTRAIN_RESERVE", "2.0"))    # balance floor
 # v2-retired). 45 is a labeled prior; the first trainer-image pilot
 # replaces it with the real observation (median takes over at >=2).
 EST_MINUTES = {"merge": 45, "onnx": 20, "int8": 8, "awq": 45,
+               # holdout: was riding the 30-min UNKNOWN-KIND fallback
+               # (ad4662 post-mortem: a $0.24/hr Ada would cap-murder a
+               # real holdout at 45min, and the 5400s stage default
+               # killed it at exactly step 426/426 — both ceilings
+               # sized against fiction, not work). 45 = MEASURED-ish
+               # for the 0.8B era (f24218 reached row 400/407 in ~23
+               # min on Ada; bfa979 full pair incl. boot+publish ~55
+               # min on Blackwell). 4B legs on slow cards need explicit
+               # --max-runtime/--max-cost at submit until the
+               # per-kind table grows family scaling (known TODO).
+               "holdout": 45,
                "train": 60, "smoke": 10}
 
 # CALIBRATION-CONTAMINATION LAW, as code (cb059d: no-op-era merge medians
