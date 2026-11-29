@@ -653,7 +653,8 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
                  provider: str = "runpod", max_runtime: int = 3600,
                  max_cost: float | None = None, dry: bool = False,
                  fresh_holdout: bool = False,
-                 score_base: bool = False) -> dict:
+                 score_base: bool = False,
+                 leg: str = "") -> dict:
     """Post-process a finished run: kind merge (needs base_model) | onnx
     | int8 | awq (GPU; calibrates on the source run's dataset). Cloud
     (runpod) by default; provider=local is the opt-in $0 fallback (cpu
@@ -662,7 +663,11 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
     Non-blocking; track with job_status(). Stage outputs chain as the
     next stage's from_run. fresh_holdout (holdout kind): re-split the
     lineage's domain corpus under the CURRENT bucketing law and score
-    that — the trend rebase across the v1->v2 seam (c3d7027)."""
+    that — the trend rebase across the v1->v2 seam (c3d7027).
+    leg (merge|holdout on a PAIR run): the <slug>/ adapter subdir to
+    stage (4c7a3e tars store both legs; the base auto-resolves from
+    that leg's recipe). Unknown/missing leg on a pair input REFUSES
+    with the choices; --leg on a flat run REFUSES."""
     holder: dict = {}
     gate = threading.Event()
 
@@ -676,7 +681,7 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
                 kind, from_run, base_model=base_model, provider=provider,
                 max_runtime=max_runtime, max_cost=max_cost, dry=dry,
                 fresh_holdout=fresh_holdout, score_base=score_base,
-                on_run_id=_on_run_id)
+                leg=leg, on_run_id=_on_run_id)
         except Exception as e:                          # noqa: BLE001
             holder["error"] = f"{type(e).__name__}: {e}"
         finally:

@@ -1869,11 +1869,46 @@ def _trace_dataset(get_run, run_id: str, depth: int = 4) -> dict | None:
     return None
 
 
-def _recipe_base_from_row(run_id: str) -> str:
+def _model_slug(base_model: str) -> str:
+    """Qwen/Qwen3.5-4B -> qwen3.5-4b — the slug the PAIR runner uses for
+    per-leg output dirs (same internal-base_model preference as
+    _pod_hint; the manifest artifact keys are the authority, this mirrors
+    the derivation for leg->recipe matching)."""
+    return re.sub(r"[^a-z0-9._-]+", "-",
+                  str(base_model).rsplit("/", 1)[-1].lower()).strip("-")
+
+
+def _pair_legs(get_run, run_id: str):
+    """Leg directory names in a run's artifact tar (PAIR layout stores
+    each adapter under <slug>/; single-leg runs store adapter files at
+    the tar root). Read from the MANIFEST (already on the lane) — a
+    346MB tar is never re-unpacked for layout discovery.
+    Returns: list of leg dirs ([] = definitively FLAT), or None when
+    the manifest is unreadable (unknown layout — the caller falls back
+    to the legacy flat contract instead of refusing a known-good arg)."""
+    try:
+        raw = get_run(f"runs/{run_id}/manifest.json")
+        if not raw:
+            return None
+        man = json.loads(raw)
+    except Exception:                              # noqa: BLE001
+        return None
+    tops = {}
+    for k in (man.get("artifacts") or {}):
+        parts = str(k).split("/")
+        if len(parts) > 1:
+            tops.setdefault(parts[0], set()).add(parts[1])
+    return sorted(d for d, fs in tops.items() if "adapter_config.json" in fs)
+
+
+def _recipe_base_from_row(run_id: str, leg: str = "") -> str:
     """Best-effort base_model for stage auto-resolution: the from-run's
     recorded recipe (corpora-relative since the provenance fix) is the
     same file that drove training, so its base_model IS the base —
-    requiring --base to repeat it invites drift. Swallows everything:
+    requiring --base to repeat it invites drift. PAIR LEGS: with a leg,
+    the winner is the recipe whose model slug matches (main or
+    pair_recipe) — resolving the 4B leg against the MAIN recipe would
+    merge a 4B adapter onto a 0.8B base. Swallows everything:
     unknown/unreachable ledger is simply 'no base', and the caller's
     validation error (which must fire BEFORE any I/O) is actionable."""
     try:
@@ -1888,6 +1923,18 @@ def _recipe_base_from_row(run_id: str) -> str:
             # this closes the stage-of-stage dead-end that made
             # `stage holdout --from-run <merge>` refuse honest inputs
             return str(sp.get("base_model", ""))
+        if leg:
+            for key in ("pair_recipe", "recipe"):
+                rp = sp.get(key)
+                if not rp:
+                    continue
+                try:
+                    bm = str((yaml.safe_load(resolve_recipe(rp).read_text())
+                              or {}).get("base_model", ""))
+                except Exception:                  # noqa: BLE001
+                    continue
+                if bm and _model_slug(bm) == leg:
+                    return bm
         p = resolve_recipe(rec)
         return str((yaml.safe_load(p.read_text()) or {}).get(
             "base_model", ""))
@@ -1975,6 +2022,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                  max_wait: int | None = None,
                  fresh_holdout: bool = False,
                  score_base: bool = False,
+                 leg: str = "",
                  on_run_id: "callable | None" = None) -> dict:
     """Post-process a finished run's artifacts (merge|onnx|int8).
 
@@ -1984,17 +2032,25 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
     fallback/dev lane. Input = runs/<from_run>/artifacts.tar.gz (the
     volume lane's own copy — every cloud run's output chains there);
     outputs pack through the same finalize contract with a stage gate.
+    PAIR runs (4c7a3e gen-0): the tar stores each adapter under a
+    <slug>/ dir while every stage script reads adapter files at the
+    --in ROOT — `leg` selects the subdirectory (--in
+    /work/inputs/model/<leg>) AND the base auto-resolution maps
+    leg -> the recipe whose model slug matches. Unknown leg, or a leg
+    on a flat-layout run, REFUSES before any pod (a silently-ignored
+    arg is the unknown-keys disease in CLI clothing).
     """
     if kind not in STAGE_SPECS:
         return {"status": "error",
                 "error": f"unknown stage {kind!r} (have: "
                          f"{', '.join(STAGE_SPECS)})"}
     spec = STAGE_SPECS[kind]
+    leg = (leg or "").strip()
     if spec.get("needs_base") and not base_model:
         # provenance auto-resolution: the from-run's recipe knows its own
         # base (merge must use EXACTLY that tokenizer/weights — passing it
         # by hand invites drift)
-        base_model = _recipe_base_from_row(from_run) or None
+        base_model = _recipe_base_from_row(from_run, leg) or None
     if spec.get("needs_base") and not base_model:
         return {"status": "error", "error":
                 "merge stage needs base_model — pass --base or the "
@@ -2017,6 +2073,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                 "error": reason}
     led = Ledger(ROOT / "state" / "ledger.db")
     run_id = led.create("stage", {"kind": kind, "from_run": from_run,
+                                  "leg": leg,
                                   "base_model": (base_model or "").strip()
                                   or fam_base,
                                   "corpora": corpora_git_sha(),
@@ -2078,8 +2135,45 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                     reason="artifact-preflight")
         return {"status": "error", "run_id": run_id, "error": err,
                 "refused": "artifact-preflight"}
+    # PAIR LEG GATE (4c7a3e contract): the train pod stored each leg's
+    # adapter under <slug>/ while every stage script reads files at the
+    # --in ROOT. Resolve the layout from the manifest BEFORE any pod: a
+    # pair input without --leg is ambiguous (two adapters, no way to
+    # pick), a --leg on a definitively-flat run is a typo — both refuse
+    # with the choices enumerated (a silently-ignored arg is the
+    # unknown-keys disease in CLI clothing). Unknown manifest (None)
+    # falls back to the legacy flat contract.
+    model_in = "/work/inputs/model"
+    legs = _pair_legs(get_run, from_run)
+    if legs:
+        if not leg:
+            err = (f"pair artifacts: leg required (have: "
+                   f"{', '.join(legs)}) — pass --leg <slug>")
+            led.update(run_id, state="failed", error=err[:400])
+            notify.emit("run_failed", run_id, error=err[:300],
+                        reason="pair-leg")
+            return {"status": "error", "run_id": run_id, "error": err,
+                    "refused": "pair-leg", "legs": legs}
+        if leg not in legs:
+            err = (f"unknown leg {leg!r} (have: {', '.join(legs)})")
+            led.update(run_id, state="failed", error=err[:400])
+            notify.emit("run_failed", run_id, error=err[:300],
+                        reason="pair-leg")
+            return {"status": "error", "run_id": run_id, "error": err,
+                    "refused": "pair-leg", "legs": legs}
+        model_in += f"/{leg}"
+    elif legs == [] and leg:
+        err = (f"--leg {leg!r} given but {from_run}'s artifact layout is "
+               "flat (adapter files at the tar root) — nothing to select")
+        led.update(run_id, state="failed", error=err[:400])
+        return {"status": "error", "run_id": run_id, "error": err,
+                "refused": "pair-leg"}
+    elif leg:
+        model_in += f"/{leg}"          # manifest unreadable: trust the
+                                        # operator, the pod gate catches
+                                        # a wrong dir loudly
     cmd = (f"python /work/inputs/{spec['script']} "
-           f"--in /work/inputs/model --out /work/outputs")
+           f"--in {model_in} --out /work/outputs")
     if spec.get("needs_base"):
         cmd += f" --base {shlex.quote(base_model)}"
     inputs: list[dict] = [{"name": "model", "path": f"{mount}/{in_key}",

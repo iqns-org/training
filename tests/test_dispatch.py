@@ -873,6 +873,106 @@ def test_submit_stage_validation(monkeypatch):
                                                 provider="gpuai")["error"]
 
 
+def _pair_manifest():
+    # 4c7a3e layout: both legs under <slug>/ dirs, nothing at the root
+    return json.dumps({"artifacts": {
+        "qwen3.5-0.8b/adapter_config.json": {"size": 1},
+        "qwen3.5-0.8b/adapter_model.safetensors": {"size": 1},
+        "qwen3.5-4b/adapter_config.json": {"size": 1},
+        "qwen3.5-4b/adapter_model.safetensors": {"size": 1},
+    }}).encode()
+
+
+def test_submit_stage_pair_leg_gate(tmp_path, monkeypatch):
+    """PAIR RUNS (4c7a3e): the tar holds two adapters under <slug>/ dirs
+    while every stage script reads files at the --in ROOT. The leg gate
+    refuses ambiguity BEFORE any pod, enumerates choices, and a valid
+    leg rewrites --in into the leg subdirectory."""
+    puts = {}
+    monkeypatch.setattr(dispatch.storage, "vol_cfg",
+                        lambda: {"bucket": "v1", "mount": "/data",
+                                 "dc": "EU-RO-1", "key": "k", "secret": "s",
+                                 "endpoint": "e", "region": "EU-RO-1"})
+    monkeypatch.setattr(dispatch.storage, "vol_put",
+                        lambda k, d: puts.__setitem__(k, d))
+    monkeypatch.setattr(dispatch.storage, "vol_get",
+                        lambda k: _pair_manifest()
+                        if k.endswith("manifest.json") else None)
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    pp = tmp_path / "postproc"
+    pp.mkdir()
+    (pp / "merge_adapter.py").write_text("# stub\n")
+    (pp / "util.py").write_text("# stub\n")
+    # no leg -> refuse, enumerate
+    res = dispatch.submit_stage("merge", "pair-1",
+                                base_model="Qwen/Qwen3.5-0.8B",
+                                dry=True, provider="runpod")
+    assert res.get("refused") == "pair-leg"
+    assert "qwen3.5-0.8b" in res["error"] and "qwen3.5-4b" in res["error"]
+    assert res["legs"] == ["qwen3.5-0.8b", "qwen3.5-4b"]
+    # wrong leg -> refuse with choices too
+    res = dispatch.submit_stage("merge", "pair-1", leg="qwen3.5-7b",
+                                base_model="Qwen/Qwen3.5-0.8B",
+                                dry=True, provider="runpod")
+    assert res.get("refused") == "pair-leg"
+    # valid leg -> --in rides the subdir; row records the leg
+    res = dispatch.submit_stage("merge", "pair-1", leg="qwen3.5-4b",
+                                base_model="Qwen/Qwen3.5-4B",
+                                dry=True, provider="runpod")
+    payload = json.loads(puts[f"runs/{res['run_id']}/payload.json"])
+    assert "--in /work/inputs/model/qwen3.5-4b" in payload["command"]
+    from orchestrator.ledger import Ledger
+    row = Ledger(tmp_path / "state" / "ledger.db").get(res["run_id"])
+    assert json.loads(row["spec_json"])["leg"] == "qwen3.5-4b"
+
+
+def test_submit_stage_flat_leg_refused(tmp_path, monkeypatch):
+    """"--leg on a FLAT-layout run" is the unknown-keys disease in CLI
+    clothing: the arg would silently evaporate. Refuse, don't ignore.
+    (Manifest-unreadable runs stay permissive — None != [].)"""
+    monkeypatch.setattr(dispatch.storage, "vol_cfg",
+                        lambda: {"bucket": "v1", "mount": "/data",
+                                 "dc": "EU-RO-1", "key": "k", "secret": "s",
+                                 "endpoint": "e", "region": "EU-RO-1"})
+    flat = json.dumps({"artifacts": {"adapter_config.json": {"size": 1},
+                                     "adapter_model.safetensors":
+                                         {"size": 1}}}).encode()
+    monkeypatch.setattr(dispatch.storage, "vol_get",
+                        lambda k: flat if k.endswith("manifest.json")
+                        else None)
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    pp = tmp_path / "postproc"
+    pp.mkdir()
+    (pp / "merge_adapter.py").write_text("# stub\n")
+    (pp / "util.py").write_text("# stub\n")
+    res = dispatch.submit_stage("merge", "flat-1", leg="qwen3.5-4b",
+                                base_model="Qwen/Qwen3.5-4B",
+                                dry=True, provider="runpod")
+    assert res.get("refused") == "pair-leg"
+    assert "flat" in res["error"]
+
+
+def test_recipe_base_from_row_leg_resolution(tmp_path, monkeypatch):
+    """The 4B leg must resolve the PAIR recipe's base — using the main
+    recipe's 0.8B base for a 4B adapter merge would write the deltas
+    onto the wrong weights (numerically valid, semantically dead)."""
+    from orchestrator.ledger import Ledger
+    led = Ledger(tmp_path / "state" / "ledger.db")
+    rid = led.create("train", {"recipe": "recipes/opencode/a-08b.yaml",
+                               "pair_recipe": "recipes/opencode/a-4b.yaml"})
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    files = {"recipes/opencode/a-08b.yaml": "base_model: Qwen/Qwen3.5-0.8B\n",
+             "recipes/opencode/a-4b.yaml": "base_model: Qwen/Qwen3.5-4B\n"}
+    monkeypatch.setattr(dispatch, "resolve_recipe",
+                        lambda rec: (tmp_path / rec).write_text(
+                            files[rec]) or tmp_path / rec)
+    assert dispatch._recipe_base_from_row(rid, "qwen3.5-4b") \
+        == "Qwen/Qwen3.5-4B"
+    assert dispatch._recipe_base_from_row(rid, "qwen3.5-0.8b") \
+        == "Qwen/Qwen3.5-0.8B"
+    assert dispatch._recipe_base_from_row(rid, "") == "Qwen/Qwen3.5-0.8B"
+
+
 def test_submit_lane_force_presign(tmp_path, monkeypatch, recipe, fake_s3):
     monkeypatch.setenv("RUNPOD_VOLUME_ID", "vol1")
     monkeypatch.setenv("RUNPOD_S3_ACCESS_KEY", "user_x")
