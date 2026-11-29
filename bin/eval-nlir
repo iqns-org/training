@@ -25,6 +25,8 @@ fi
 [ -d "$PAIRS" ] || exit 0
 
 TS=$(date +%Y%m%d-%H%M)
+mkdir -p evals/last
+OK=0
 for PORT in 8000 8001; do
     MODEL=$(curl -s --max-time 5 "http://nano0.lan:$PORT/v1/models" \
         | python3 -c "import sys,json;print(json.load(sys.stdin)['data'][0]['id'])" 2>/dev/null)
@@ -33,7 +35,9 @@ for PORT in 8000 8001; do
         --url "http://nano0.lan:$PORT" --model "$MODEL" \
         --per-family 8 --record \
         --out "evals/last/nlir-$PORT-$TS.json" 2>&1 | tail -2
+    # marker only on a REAL success: a crashed arm must retry next tick,
+    # not certify itself done (the 10:15 run died on --out ordering and
+    # the old script touched the marker anyway -> silent permanent skip)
+    [ -s "evals/last/nlir-$PORT-$TS.json" ] && OK=1
 done
-mkdir -p evals/last 2>/dev/null
-touch "$MARK"
-echo "nl-ir comparison eval recorded $(date)"
+[ "$OK" = "1" ] && touch "$MARK" && echo "nl-ir comparison eval recorded $(date)"
