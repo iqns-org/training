@@ -89,8 +89,9 @@ ir-to-nl's gold validity). Owner: peer (templates, gbnf) + me
    score = triple-set F1(IR_input, IR′). Needs a decent NL→IR arm, so
    lands after C3 makes one.
 2. Per-family history rows in the evals ledger (run-id stamped):
-   r4→r5→r6 curves per family, not one global score. (This is what
-   row 8 above was; empty rows from the chat-bug era purged.)
+   r4→r5→r6 curves per family, not one global score. (The row SHAPE
+   exists; the first real content lands with the next successful
+   sweep — empty rows from the chat-bug era were purged.)
 3. Three-arm controls, same pairs seed: base / r-current /
    r-current+gbnf. Every improvement claim becomes a delta against a
    live control, never a memory.
