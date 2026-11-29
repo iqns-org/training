@@ -549,11 +549,6 @@ def build_parser():
                    help="holdout kind only: re-run the CURRENT bucketing "
                         "law on the lineage's domain corpus and score "
                         "THAT split (v1->v2 trend rebase, c3d7027)")
-    s.add_argument("--leg", default="",
-                   help="pair runs: the <slug>/ adapter subdir of the "
-                        "from-run's artifact tar (merge|holdout kinds — "
-                        "the base auto-resolves from that leg's recipe; "
-                        "refused on flat-layout runs)")
     s.set_defaults(func=cmd_stage)
 
     s = sub.add_parser("register", help="deliver a run/stage artifact to a "

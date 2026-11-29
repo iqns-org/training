@@ -1882,7 +1882,9 @@ def _pair_legs(get_run, run_id: str):
     """Leg directory names in a run's artifact tar (PAIR layout stores
     each adapter under <slug>/; single-leg runs store adapter files at
     the tar root). Read from the MANIFEST (already on the lane) — a
-    346MB tar is never re-unpacked for layout discovery.
+    346MB tar is never re-unpacked for layout discovery. The manifest
+    schema (agent finalize) is `files: [{path, size, sha256}]` — read
+    that; an older dict-keyed `artifacts` shape is the fallback.
     Returns: list of leg dirs ([] = definitively FLAT), or None when
     the manifest is unreadable (unknown layout — the caller falls back
     to the legacy flat contract instead of refusing a known-good arg)."""
@@ -1893,8 +1895,10 @@ def _pair_legs(get_run, run_id: str):
         man = json.loads(raw)
     except Exception:                              # noqa: BLE001
         return None
+    paths = [f.get("path", "") for f in (man.get("files") or [])
+             if isinstance(f, dict)] or list(man.get("artifacts") or {})
     tops = {}
-    for k in (man.get("artifacts") or {}):
+    for k in paths:
         parts = str(k).split("/")
         if len(parts) > 1:
             tops.setdefault(parts[0], set()).add(parts[1])
