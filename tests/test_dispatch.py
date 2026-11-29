@@ -986,6 +986,20 @@ def test_recipe_base_from_row_leg_resolution(tmp_path, monkeypatch):
     assert dispatch._recipe_base_from_row(rid, "") == "Qwen/Qwen3.5-0.8B"
 
 
+def test_cli_parser_smoke():
+    """THE 1682825 CLASS: a duplicate --leg registration made argparse
+    die building ANY subcommand — every qtrain invocation crashed, yet
+    the full suite stayed green because NOTHING constructed the parser.
+    A green suite around an untested seam is the lenient-schema disease
+    at the CLI layer. This is that seam: build_parser must build, and
+    the stage verb must carry its pair-leg contract."""
+    from orchestrator.cli import build_parser
+    p = build_parser()
+    args = p.parse_args(["stage", "merge", "--from-run", "r1",
+                         "--leg", "qwen3.5-4b"])
+    assert args.kind == "merge" and args.leg == "qwen3.5-4b"
+
+
 def test_submit_lane_force_presign(tmp_path, monkeypatch, recipe, fake_s3):
     monkeypatch.setenv("RUNPOD_VOLUME_ID", "vol1")
     monkeypatch.setenv("RUNPOD_S3_ACCESS_KEY", "user_x")
