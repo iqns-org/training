@@ -329,14 +329,18 @@ def vol_list(prefix: str = "") -> list[tuple[str, int]]:
             q["continuation-token"] = token
         r = s3_request("GET", c["endpoint"], c["region"], c["key"],
                        c["secret"], f"/{c['bucket']}", query=q)
-                       # PROBED 2026-11-29 (quota wall): RunPod's S3
-                       # gateway answers 200 to /{vid} with list-type=2
-                       # and 400 InvalidArgument to /{vid}/ — the
-                       # trailing slash made vol_list dead on arrival,
-                       # so the sweep's "freed ~6GB" in SPEC (ar) must
-                       # have run through different plumbing; every
-                       # live invocation before today's incident was
-                       # the first, and it failed.
+                       # PROBED 2026-11-29/30: the gateway accepts
+                       # /{vid} + signed query ONLY. Trailing slash
+                       # (/{vid}/) 400s "Invalid object path"; path-
+                       # form prefix (/{vid}/runs) 400s "requested
+                       # object is a directory" — a 400 from either
+                       # looks like an empty lane, which kept the
+                       # hygiene sweep dead for its whole life. The
+                       # prefix rides the QUERY (verified: runs/ 701
+                       # keys, datasets/ 32, root 733 — totals add).
+                       # Paging is real: max-keys probes return
+                       # IsTruncated=true + continuation token, which
+                       # the loop below follows.
         if r.status_code != 200:
             raise StorageError(f"vol_list: HTTP {r.status_code} "
                                f"{r.text[:200]}")
