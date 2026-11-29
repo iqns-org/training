@@ -1835,11 +1835,13 @@ STAGE_SPECS = {
             # 10.x) AND consumer sm_120 (12.x); baked cu124 lacks both.
             # Guard skips the 3.5GB download on Ada/Ampere (530b30's
             # B200 would now be rate-culled before launch anyway).
-            # The llmcompressor pin PRECEDES the arch swap (trainer
-            # image lacks it; a dict-level duplicate 'prelude' would
-            # silently DROP the first — single chain, no shadowing).
-            "prelude": "pip install --no-cache-dir -q llmcompressor==0.11.0"
-                       " && if nvidia-smi --query-gpu=compute_cap --format=csv,noheader | grep -qE '^(10|11|12)'; then pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cu128 torch; fi"},
+            # 'python -m pip', NOT bare pip: the trainer image's
+            # interpreter is the axolotl venv — `python` is on PATH but
+            # no pip binary is (597cf1 died with a 1-line log:
+            # 'sh: 1: pip: not found', one minute, $0.00). Same
+            # discipline as the holdout kind riding bare `python`.
+            "prelude": "python -m pip install --no-cache-dir -q llmcompressor==0.11.0"
+                       " && if nvidia-smi --query-gpu=compute_cap --format=csv,noheader | grep -qE '^(10|11|12)'; then python -m pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cu128 torch; fi"},
 }
 
 POSTPROC_PIN = ("ghcr.io/iqns-org/postproc"
