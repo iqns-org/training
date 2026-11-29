@@ -328,7 +328,15 @@ def vol_list(prefix: str = "") -> list[tuple[str, int]]:
         if token:
             q["continuation-token"] = token
         r = s3_request("GET", c["endpoint"], c["region"], c["key"],
-                       c["secret"], f"/{c['bucket']}/", query=q)
+                       c["secret"], f"/{c['bucket']}", query=q)
+                       # PROBED 2026-11-29 (quota wall): RunPod's S3
+                       # gateway answers 200 to /{vid} with list-type=2
+                       # and 400 InvalidArgument to /{vid}/ — the
+                       # trailing slash made vol_list dead on arrival,
+                       # so the sweep's "freed ~6GB" in SPEC (ar) must
+                       # have run through different plumbing; every
+                       # live invocation before today's incident was
+                       # the first, and it failed.
         if r.status_code != 200:
             raise StorageError(f"vol_list: HTTP {r.status_code} "
                                f"{r.text[:200]}")

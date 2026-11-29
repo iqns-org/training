@@ -15,6 +15,15 @@ def fake_s3(monkeypatch):
     monkeypatch.setattr(dispatch.storage, "ensure_bucket", lambda: None)
     monkeypatch.setattr(dispatch.storage, "put_object",
                         lambda k, d, ct="": calls["put"].append(k))
+    # HERMETICITY (quota wall, 2026-11-29): fake_s3 faked the presign path
+    # but NOT the volume lane — dry submits uploaded their mini datasets +
+    # payloads to the REAL production volume (lane rows named after test
+    # runs prove it; when the lane filled, every submit test died on 403).
+    # No test may write production bytes. Tests needing real vol_head
+    # answers (preflight refusals) monkeypatch it themselves, later = wins.
+    monkeypatch.setattr(dispatch.storage, "vol_put",
+                        lambda k, d, ct="": calls["put"].append(k))
+    monkeypatch.setattr(dispatch.storage, "vol_head", lambda k: 200)
     monkeypatch.setattr(dispatch.storage, "sha256_file",
                         lambda p: "0" * 64)
     monkeypatch.setattr(dispatch.storage, "mint_job_urls",

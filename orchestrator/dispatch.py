@@ -1016,7 +1016,15 @@ NET_MARKERS = ("Temporary failure in name resolution",
                "Name or service not known",
                "[Errno -3]", "[Errno -2]", "[Errno -101]", "[Errno -110]",
                "Network is unreachable", "timed out", "URLError",
-               "Connection aborted")
+               "Connection aborted",
+               # f24218 law (2026-11-29): 'Server disconnected without
+               # sending a response' killed the 0.8B holdout WATCHER at
+               # row 400/407 — the failure branch ran and the finally
+               # clause terminated a HEALTHY working pod. A flaky API
+               # answer is not a dead pod (ABANDONED IS NOT STALLED,
+               # transport direction): blips keep the pod unwatched.
+               "Server disconnected", "RemoteDisconnected",
+               "Remote end closed connection")
 
 
 def _net_blip(e: BaseException) -> bool:
@@ -2035,6 +2043,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                  fresh_holdout: bool = False,
                  score_base: bool = False,
                  leg: str = "",
+                 retrain: bool = False,
                  on_run_id: "callable | None" = None) -> dict:
     """Post-process a finished run's artifacts (merge|onnx|int8).
 
@@ -2094,6 +2103,31 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                                   # the submitted ceiling
                                   "max_runtime": int(max_runtime)},
                         provider=provider)
+    # DUP-STAGE LAW (9dfe05/7060c3, self-caught 2026-11-29): my own
+    # batched double-launch booted TWO AWQ pods on the SAME merged
+    # bytes, six seconds apart — the train-side dup law (51d18f) was
+    # never wired to the stage path. Stage identity =
+    # (kind, from_run, leg, base): same input + same transform, and the
+    # second pod buys nothing. Bypass knowingly: retrain=True.
+    if not dry and not retrain:
+        for r in led.list():
+            if r["kind"] != "stage" or r["run_id"] == run_id:
+                continue
+            rsp = json.loads(r.get("spec_json") or "{}")
+            if (rsp.get("kind"), rsp.get("from_run"), rsp.get("leg") or "",
+                (rsp.get("base_model") or "").strip()) != (
+                    kind, from_run, leg, (base_model or "").strip()):
+                continue
+            if r["state"] in budget.BILLED:
+                err = (f"a {kind} stage on {from_run}"
+                       f"{' leg ' + leg if leg else ''} is already open "
+                       f"({r['run_id']}, state {r['state']}) — 9dfe05/"
+                       "7060c3 bought this law (two AWQ pods on one "
+                       "merge in 6s); retrain=True to stage it again "
+                       "on purpose")
+                led.update(run_id, state="failed", error=err[:400])
+                return {"status": "error", "run_id": run_id, "error": err,
+                        "refused": "dup-stage", "dup_of": r["run_id"]}
     if on_run_id:
         on_run_id(run_id)
     result = {"run_id": run_id, "kind": kind, "from_run": from_run}
