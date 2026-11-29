@@ -942,6 +942,30 @@ def test_submit_stage_pair_leg_gate(tmp_path, monkeypatch):
     assert json.loads(row["spec_json"])["leg"] == "qwen3.5-4b"
 
 
+def test_dup_stage_gate_resolves_base_not_raw(tmp_path, monkeypatch):
+    """REGRESSION (e4a105): my own dup-stage gate was silently INERT
+    for awq because the comparison used the caller's raw base_model
+    (None -> '') while the sibling row recorded the RESOLVED lineage
+    base ('Qwen/Qwen3.5-0.8B') — a kind without needs_base could never
+    match, so my python probe booted a second pod on the same merge.
+    The gate must refuse on resolved identity even when base is
+    passed by NEITHER caller."""
+    from orchestrator.ledger import Ledger
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    led = Ledger(tmp_path / "state" / "ledger.db")
+    # seed a live awq row exactly as submit_stage records it
+    rid = led.create("stage", {"kind": "awq", "from_run": "m-1", "leg": "",
+                               "base_model": "Qwen/Qwen3.5-0.8B"},
+                     provider="runpod")
+    led.update(rid, state="provisioning")
+    # submit WITHOUT base_model — resolution (lineage) must still match
+    monkeypatch.setattr(dispatch, "_lineage_base",
+                        lambda led_, rid_, depth=4: "Qwen/Qwen3.5-0.8B")
+    res = dispatch.submit_stage("awq", "m-1")
+    assert res.get("refused") == "dup-stage", res
+    assert rid in res["error"]
+
+
 def test_submit_stage_flat_leg_refused(tmp_path, monkeypatch):
     """"--leg on a FLAT-layout run" is the unknown-keys disease in CLI
     clothing: the arg would silently evaporate. Refuse, don't ignore.

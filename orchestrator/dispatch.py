@@ -1851,16 +1851,24 @@ STAGE_SPECS = {
             #    pinned 0.11.0 [the postproc image's baked fossil] ->
             #    tf 4.57.6 + torch 2.11 -> 'StrictDataclassFieldValidation
             #    Error' on import, 122-line log, zero output).
-            # This prelude probes the ONE-MAJOR-OVER escape hatch:
-            # 0.15.0 --no-deps, so pip cannot touch the image's coherent
-            # tf-5.22 stack. Verdict lands in the FIRST log lines (stack
-            # echo ~2s after boot). Registry (corpora
-            # recipes/_families.yaml awq) flips to true (this run's
-            # evidence) or false (this run's death) on the result.
-            # 6709e3 law honored: pinned, not floating.
+            # This prelude probes the ONE-MINOR-OVER escape hatch with
+            # the FULL direct closure (pypi.org metadata, 2026-11-29):
+            # llmcompressor==0.15.0 + compressed-tensors==0.20.1 (its
+            # exact pin, ABSENT from the venv — next import wall) +
+            # loguru (pilot5's actual death: ModuleNotFoundError).
+            # All three --no-deps: tf/torch NEVER touched, the image's
+            # coherent tf-5.22 stack stays whole; compressed-tensors
+            # 0.20.1's own metadata caps transformers at NOTHING
+            # ('>=4.45'), so 52e877's collision was a downgrade
+            # artifact, not code incompatibility. Verdict lands in the
+            # FIRST log lines (stack echo ~2s after boot). Registry
+            # (corpora recipes/_families.yaml awq) flips to true (this
+            # run's evidence) or false (this run's death) on the result.
+            # 6709e3 law honored: every leg pinned to exact versions.
             "prelude": "python -m ensurepip --upgrade 2>&1 | tail -1;"
                        " python -m pip install --no-cache-dir -q --no-deps"
-                       " llmcompressor==0.15.0 && python -c 'import"
+                       " llmcompressor==0.15.0 compressed-tensors==0.20.1"
+                       " loguru && python -c 'import"
                        " transformers, llmcompressor; print(\"stack:\","
                        " transformers.__version__, llmcompressor.__version__)'",
             "max_price_hr": 0.80,
