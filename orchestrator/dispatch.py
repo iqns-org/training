@@ -1883,8 +1883,9 @@ def _pair_legs(get_run, run_id: str):
     each adapter under <slug>/; single-leg runs store adapter files at
     the tar root). Read from the MANIFEST (already on the lane) — a
     346MB tar is never re-unpacked for layout discovery. The manifest
-    schema (agent finalize) is `files: [{path, size, sha256}]` — read
-    that; an older dict-keyed `artifacts` shape is the fallback.
+    schema (agent finalize.build_manifest) is an `artifacts` dict
+    {path: {size, sha256}}; a files[] list shape is accepted as
+    fallback for foreign producers.
     Returns: list of leg dirs ([] = definitively FLAT), or None when
     the manifest is unreadable (unknown layout — the caller falls back
     to the legacy flat contract instead of refusing a known-good arg)."""
@@ -1895,8 +1896,15 @@ def _pair_legs(get_run, run_id: str):
         man = json.loads(raw)
     except Exception:                              # noqa: BLE001
         return None
-    paths = [f.get("path", "") for f in (man.get("files") or [])
-             if isinstance(f, dict)] or list(man.get("artifacts") or {})
+    # AGENT SCHEMA (finalize.py build_manifest): "artifacts" is a
+    # {path: {size,sha256}} dict — the primary. A "files:[{path}]" list
+    # is accepted defensively for other producers, but 752fced's claim
+    # that the LIVE manifests used it was WRONG (the dry runs it cites
+    # enumerated legs correctly through the artifacts dict — see the
+    # ce7d2a/313d0b/fe6293 refusal rows carrying real legs).
+    paths = list(man.get("artifacts") or {}) or [
+        f.get("path", "") for f in (man.get("files") or [])
+        if isinstance(f, dict)]
     tops = {}
     for k in paths:
         parts = str(k).split("/")
