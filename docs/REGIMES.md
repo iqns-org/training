@@ -891,3 +891,22 @@ node whose runtime can be reboot-dirty — pin digests for serving lanes
 kubelet pulls leak extract-* snapshots when containerd metadata is torn —
 monitor snapshot count during any cold image pull on nano0; (c) scale-to-0 the
 moment a pull storm starts, it is a leak with the tank open.
+
+### 4c. The storm's source (16:36, journal-proven): quadra-node-agent idempotence bug
+
+The 60s k3s-agent restart storm (35 starts 16:00-16:35; MainPID churn 2934726->
+2937161 in 30s; NRestarts=0 = external, clean stop/start) is the PEER's new
+quadra-node-agent.service (d032-identity lane): timer OnUnitActiveSec=60 ->
+converge -> log lines EVERY tick:
+  "updating Wi-Fi connection 'Arrakis' (192.168.20.139/24)"
+  "network changed; restarting k3s-agent"
+nmcli connection update fires NM change events even when the config is identical
+-> converge always believes the network moved. Same class as the corpora
+converter bug fixed today, inverted: converter SKIPPED when it should recompute
+(froze pool edits); node-agent RE-ACTS when it should detect no-delta. Fix
+shape for infra lane: persist a hash of (addr|routes|dns) in /run, diff, act
+only on real change; or use NM's own delta signal instead of re-applying.
+Impact law for serving: no kubelet-path image pull or import can survive while
+this loops; any "CRI EOF" on nano0 first checks MainPID stability, not the WAN.
+Seeding autopilot armed: waits for 5-min stable agent, pulls, verifies image
+record, scales vllm to 1, reports served list.
