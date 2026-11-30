@@ -126,3 +126,17 @@ Sources: SPEC.md:1452, SPEC.md:1960-1968, AS-BUILT §7 (+erratum),
 REGIMES.md:172-180, PLAN.md O1 scoreboard, tmp/bench-r3-fixed.md,
 `qtrain evals`, backends.json PROBED, safetensors headers PROBED,
 this session's nano0 sweep (docs/NANO0-LANE.md §1).
+
+## Ops lessons bank (serving-lane probes, 2026-11-30 evening)
+
+- **`pkill -f NAME` inside `ssh '…'` kills its own session** — the remote
+  `bash -c` wrapper's cmdline contains NAME, so pkill matches the killer.
+  Use `pkill -x` (exact comm) or a saved pid. (Two chains died this way
+  tonight; neither ever reached its server.)
+- **`curl -s` exits 0 on 503** — a loading llama-server answers 503 and
+  poll loops call that "up". Readiness = `curl -sf /health` (llama) or
+  HTTPError-catching GET /v1/models (vLLM).
+- **llama-server defaults to 127.0.0.1** since the PR#25655 security
+  hardening — LAN probes must pass `--host 0.0.0.0` or the engine serves
+  perfectly to nobody for 22 minutes (server.log timestamps were the
+  witness, not a crash).
