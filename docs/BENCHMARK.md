@@ -140,3 +140,9 @@ this session's nano0 sweep (docs/NANO0-LANE.md §1).
   hardening — LAN probes must pass `--host 0.0.0.0` or the engine serves
   perfectly to nobody for 22 minutes (server.log timestamps were the
   witness, not a crash).
+- **The hybrid-thinker toggle is engine-neutral in FORM, not in folklore**:
+  `chat_template_kwargs.enable_thinking=false` works on BOTH vLLM 0.34
+  and llama.cpp@aa631e0 (5-variant probe, `content={"ok": true}` vs
+  reasoning-only otherwise); the `/no_think` prompt suffix and
+  `thinking:{type:false}` fields are NOT honored by llama.cpp. bench
+  grew `--no-think` accordingly (a9131b8).
