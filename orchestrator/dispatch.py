@@ -976,32 +976,61 @@ def render_config(recipe: Path, overrides: dict, dataset_name: str,
 def _harvest(run_id: str, manifest_raw: bytes, get_run, led: Ledger,
              result: dict) -> None:
     """Terminal-lane logic shared by submit() and resume(): verify, store,
-    ledger. Raises on artifact corruption (state stays failed-able)."""
+    ledger. Raises on artifact corruption (state stays failed-able).
+
+    VERDICT-THENS-MIRROR ordering (267033 heal, 2026-11-30): the
+    manifest's own status IS the run's verdict and lands on the ledger
+    BEFORE any local mirror work. A mirror/download transport failure
+    after a succeeded manifest must never rewrite that verdict — the
+    lane copy is durable and is what stages/register read; the local
+    tar is a cache. Only a REAL integrity violation (sha mismatch)
+    escalates: it flips succeeded->failed, because it proves the bytes
+    are NOT what the run shipped."""
     manifest = json.loads(manifest_raw)
     ok = manifest.get("status") == "succeeded"
     local = ROOT / "runs" / run_id
     local.mkdir(parents=True, exist_ok=True)
     (local / "manifest.json").write_bytes(manifest_raw)
     if ok:
-        tar = get_run(f"runs/{run_id}/artifacts.tar.gz")
-        assert tar is not None
-        (local / "artifacts.tar.gz").write_bytes(tar)
-        log = get_run(f"runs/{run_id}/run.log")   # forensic trail
-        if log:
-            (local / "run.log").write_bytes(log)
-        got = hashlib.sha256(tar).hexdigest()
-        want = str(manifest.get("artifacts_tar_sha256", "")).removeprefix("sha256:")
-        if want and got != want:
-            raise ProviderError(f"artifact sha mismatch: {got} != {want}")
+        # VERDICT FIRST: a succeeded manifest is terminal truth.
         led.update(run_id, state="done",
                    artifact_uri=f"runs/{run_id}/artifacts.tar.gz")
-        result.update({"status": "succeeded", "local": str(local),
+        result.update({"status": "succeeded",
                        "artifacts": len(manifest.get("artifacts", {}))})
+        # MIRROR SECOND: best-effort local cache. Transport faults are
+        # logged as note, never as a verdict change.
+        try:
+            tar = get_run(f"runs/{run_id}/artifacts.tar.gz")
+            assert tar is not None
+            got = hashlib.sha256(tar).hexdigest()
+            (local / "artifacts.tar.gz").write_bytes(tar)
+            log = get_run(f"runs/{run_id}/run.log")   # forensic trail
+            if log:
+                (local / "run.log").write_bytes(log)
+        except Exception as e:                       # noqa: BLE001
+            led.merge_spec(run_id, mirror_note=(
+                f"local cache incomplete ({str(e)[:120]}); lane copy "
+                "intact — verdict stands, mirror can be re-pulled"))
+            result["mirror"] = "incomplete"
+            return
+        want = str(manifest.get("artifacts_tar_sha256", "")).removeprefix("sha256:")
+        if want and got != want:
+            # integrity violation escalates: bytes on the lane differ
+            # from what the run shipped — that IS a failed outcome.
+            led.update(run_id, state="failed",
+                       error=f"artifact sha mismatch: {got} != {want}")
+            result.update({"status": "failed",
+                           "problems": ["artifact sha mismatch"]})
+            return
+        result["local"] = str(local)
     else:
-        log = get_run(f"runs/{run_id}/run.log") or b""
-        (local / "run.log").write_bytes(log[-20000:])
         led.update(run_id, state="failed",
                    error=str(manifest.get("problems"))[:400])
+        try:
+            log = get_run(f"runs/{run_id}/run.log") or b""
+            (local / "run.log").write_bytes(log[-20000:])
+        except Exception:                            # noqa: BLE001
+            pass
         result.update({"status": "failed", "problems": manifest.get("problems")})
 
 
@@ -1024,7 +1053,13 @@ NET_MARKERS = ("Temporary failure in name resolution",
                # answer is not a dead pod (ABANDONED IS NOT STALLED,
                # transport direction): blips keep the pod unwatched.
                "Server disconnected", "RemoteDisconnected",
-               "Remote end closed connection")
+               "Remote end closed connection",
+               # 267033 heal (2026-11-30): an 8.4GB mirror read died at
+               # 290MB with httpx's incomplete-body error — a CONTROLLER
+               # transport fault that resume()'s branch mistook for a
+               # run verdict. Same family, third face: dead watcher !=
+               # dead pod != dead download. The manifest stands.
+               "peer closed", "incomplete message body")
 
 
 def _net_blip(e: BaseException) -> bool:

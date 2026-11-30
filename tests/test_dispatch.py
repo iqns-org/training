@@ -1407,3 +1407,52 @@ def test_holdout_score_base_flag_rides_cmd_and_row(tmp_path, monkeypatch):
                                  provider="local", dry=True)
     p2 = json.loads(puts[f"runs/{res2['run_id']}/payload.json"])
     assert "--score-base" not in p2["command"]
+
+
+def test_harvest_verdict_before_mirror(tmp_path, monkeypatch):
+    """267033 LAW: a succeeded manifest IS the verdict and lands on the
+    ledger BEFORE any mirror work. The 8.4GB local-cache read died
+    mid-stream ('peer closed...') AFTER the row could be done; the old
+    ordering raised into resume()'s failure branch and wrote 'failed'
+    over a run the lane declares 'succeeded, problems: []'. A transport
+    fault is not a verdict. Integrity is: sha mismatch still escalates,
+    because it disproves the artifact itself."""
+    from orchestrator.ledger import Ledger
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+    led = Ledger(tmp_path / "state" / "ledger.db")
+
+    man_ok = json.dumps({"status": "succeeded",
+                         "artifacts": {"config.json": {"size": 1}},
+                         "artifacts_tar_sha256": "0" * 64}).encode()
+
+    # 1) mirror transport fault AFTER verdict -> row DONE, note added
+    rid = led.create("stage", {"kind": "merge", "from_run": "m"})
+    led.update(rid, state="provisioning")
+
+    def get_run_dies(key):
+        if key.endswith("artifacts.tar.gz"):
+            raise Exception("peer closed connection without sending "
+                            "complete message body (received 290619364 "
+                            "bytes)")
+        return b"x"
+    res = {}
+    dispatch._harvest(rid, man_ok, get_run_dies, led, res)
+    r = led.get(rid)
+    assert r["state"] == "done", r
+    assert res["status"] == "succeeded" and res.get("mirror") == "incomplete"
+    assert "cache incomplete" in json.loads(r["spec_json"])["mirror_note"]
+
+    # 2) sha mismatch (real integrity violation) -> row FAILED anyway
+    rid2 = led.create("stage", {"kind": "merge", "from_run": "m2"})
+    led.update(rid2, state="provisioning")
+    dispatch._harvest(rid2, man_ok, lambda k: b"not-the-hashed-bytes",
+                      led, {})
+    assert led.get(rid2)["state"] == "failed"
+    assert "sha mismatch" in (led.get(rid2).get("error") or "")
+
+    # 3) net_blip now covers the incomplete-body class (watcher never
+    #    kills a healthy pod over a torn download)
+    assert dispatch._net_blip(
+        Exception("peer closed connection without sending complete "
+                  "message body (received 12 bytes)"))
+
