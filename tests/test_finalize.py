@@ -41,6 +41,24 @@ def test_pack_skips_checkpoints(good_outputs, tmp_path):
     assert not any("checkpoint-" in n for n in names)
 
 
+def test_finalize_failed_state_outranks_gate(monkeypatch, good_outputs):
+    """d9417a law (2026-11-30): serve-bench crashed on a port collision
+    AFTER writing its forensic verdict into outputs — the file-only gate
+    found the file and the manifest said 'succeeded' over exit 1. The
+    runner's terminal state is truth: the gate can fail a run but can
+    NEVER unfail one. ('cancelled' keeps its checkpoint-kept semantics.)"""
+    log = good_outputs.parent / "run.log"
+    log.write_text("boom\n")
+    calls = []
+    monkeypatch.setattr(fz, "upload",
+                        lambda path, url: calls.append((path, url)))
+    monkeypatch.setattr(fz, "gpu_info", lambda: {"gpus": []})
+    m = fz.finalize("run-crash", good_outputs,
+                    {"state": "failed", "exit_code": 1}, log, {})
+    assert m["status"] == "failed"
+    assert any("exit" in str(p) for p in m["problems"])
+
+
 def test_finalize_uploads(monkeypatch, good_outputs):
     calls = []
     monkeypatch.setattr(fz, "upload",

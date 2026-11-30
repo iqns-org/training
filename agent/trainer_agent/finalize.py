@@ -178,6 +178,20 @@ def finalize(run_id: str, outputs_dir: Path, state: dict, log_path: Path,
     signal. gate_spec overrides required files/excludes for stage jobs.
     Returns the manifest."""
     ok, problems = gate(outputs_dir, gate_spec)
+    # d9417a LAW (2026-11-30): the runner already turned the command's
+    # exit code into a terminal STATE, but a file-only gate could stamp
+    # 'succeeded' over a CRASHED script that wrote forensic output before
+    # failing (serve-bench: engine died on port 98, verdict json existed,
+    # manifest said succeeded — the silent-success class of 805ff2 in
+    # the gate itself). The runner's state is terminal truth; the gate
+    # can fail a run but can never UNFAIL one. ('cancelled' untouched:
+    # keep-latest-checkpoint semantics ride that path by design.)
+    if state.get("state") == "failed":
+        ok = False
+        problems = list(problems) + [f"command exited "
+                                     f"{state.get('exit_code')} (runner "
+                                     "state failed — gate cannot outrank "
+                                     "exit code)"]
     exclude = (gate_spec or {}).get("exclude_dirs", EXCLUDE_DIRS)
     manifest = build_manifest(run_id, outputs_dir, state,
                               "succeeded" if ok else "failed", problems,

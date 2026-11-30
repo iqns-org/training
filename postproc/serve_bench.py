@@ -107,7 +107,9 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--served", default="bench-model")
     ap.add_argument("--repeats", type=int, default=3)
-    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--port", type=int, default=8123,
+                    help="NOT 8000 — the pod's own agent binds 8000 "
+                         "(d9417a death: Errno 98 from the neighbor)")
     ap.add_argument("--max-len", type=int, default=4096)
     ap.add_argument("--gpu-util", type=float, default=0.90)
     ap.add_argument("--ready-timeout", type=int, default=1200,
@@ -187,9 +189,17 @@ def main() -> int:
         print(f"SERVE FAILED rc={proc.returncode} after "
               f"{result.get('boot_s')}s — vllm log tail:\n{tail}",
               flush=True)
-        with open(os.path.join(args.out, "serve_bench.json"), "w") as f:
+        # Evidence lives OUTSIDE outputs on the failure path: the baked
+        # agent's gate is file-only (d9417a law until the image rebuild
+        # ships the finalize fix), so a crashed bench must not leave a
+        # gate-satisfying verdict file behind. The log + /work copy carry
+        # everything; run.log is uploaded on failed paths by contract.
+        with open("/work/serve_bench.json", "w") as f:
             result["verdict"] = "load_failed"
             json.dump(result, f, indent=1)
+        print("verdict json: " + json.dumps(
+            {"verdict": "load_failed", "boot_s": result["boot_s"]}),
+            flush=True)
         return 1
 
     passes = {}
