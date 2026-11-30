@@ -106,3 +106,48 @@ def test_answers_sink_keeps_full_text(monkeypatch):
     assert len(rows[0]["answer"]) == 120          # row field truncates
     assert sink[0]["answers"] == [long_answer, long_answer]
     assert sink[0]["verdict"] == "PASS" and sink[0]["q"] == "q"
+
+
+def test_no_think_sends_template_kwargs(monkeypatch):
+    """Hybrid thinkers (Qwen3.5) fill reasoning_content and return an
+    EMPTY content unless the toggle rides — probe-verified engine-
+    neutral (vLLM 0.34 AND llama.cpp@aa631e0 honor chat_template_kwargs;
+    /no_think-suffix and thinking:false variants do NOT work)."""
+    seen = {}
+
+    class R:
+        def __iter__(self):
+            return iter([b'data: {"choices":[{"delta":{"content":"42"}}]}\n',
+                         b"data: [DONE]\n"])
+
+        def close(self):
+            pass
+
+    def fake_req(url, body, **kw):
+        seen.update(body)
+        return R()
+    monkeypatch.setattr(bench, "_req", fake_req)
+    text, *_ = bench.chat_stream("http://h", "m", "p", max_tokens=8,
+                                 temperature=0.0, seed=None, timeout=5,
+                                 no_think=True)
+    assert text == "42"
+    assert seen["chat_template_kwargs"] == {"enable_thinking": False}
+    seen.clear()
+    bench.chat_stream("http://h", "m", "p", max_tokens=8, temperature=0.0,
+                      seed=None, timeout=5)
+    assert "chat_template_kwargs" not in seen
+
+
+def test_run_threads_no_think_config(monkeypatch):
+    cap = {}
+
+    def cs(url, model, prompt, **kw):
+        cap.update(kw)
+        return "ok", 0.5, 0.1, 20.0
+    monkeypatch.setattr(bench, "chat_stream", cs)
+    monkeypatch.setattr(bench, "_req", lambda *a, **k: {"data": []})
+    cfg = {"targets": [{"name": "t", "url": "http://h", "model": "m"}],
+           "questions": [{"id": "x", "prompt": "p", "check": "none"}],
+           "repeats": 1, "no_think": True, "preflight": False}
+    rows = bench.run(cfg)
+    assert cap.get("no_think") is True and rows

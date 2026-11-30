@@ -378,6 +378,8 @@ def cmd_bench(args):
         argv += ["--answers", args.answers]
     if not args.preflight:
         argv += ["--no-preflight"]
+    if args.no_think:
+        argv += ["--no-think"]
     raise SystemExit(bench.main(argv))
 
 
@@ -656,6 +658,9 @@ def build_parser():
                    help="write FULL per-sample answers jsonl here")
     s.add_argument("--no-preflight", dest="preflight", action="store_false",
                    help="skip the live-engine probe (offline replay only)")
+    s.add_argument("--no-think", dest="no_think", action="store_true",
+                   help="send the hybrid-thinker toggle (both engines "
+                        "honor chat_template_kwargs.enable_thinking)")
     s.set_defaults(func=cmd_bench)
 
     s = sub.add_parser("evals", help="eval-history ledger: recorded bench "

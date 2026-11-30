@@ -134,12 +134,18 @@ def _short(e: Exception) -> str:
 
 def chat_stream(url: str, model: str, prompt: str, *, max_tokens: int,
                 temperature: float, seed: int | None,
-                timeout: float) -> tuple[str, float, float, float]:
-    """Returns (text, wall_s, ttft_s, tok_per_s) using the SSE stream."""
+                timeout: float, no_think: bool = False) -> tuple[str, float, float, float]:
+    """Returns (text, wall_s, ttft_s, tok_per_s) using the SSE stream.
+    no_think (probe-verified on BOTH engines, 2026-11-30): hybrid
+    thinkers (Qwen3.5) otherwise fill `reasoning_content` and return
+    EMPTY `content` — a tier-1 instrument must not grade the silent
+    budget-starved variant of that as a model FAIL."""
     body = {"model": model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens, "temperature": temperature,
             "stream": True}
+    if no_think:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     if seed is not None:
         body["seed"] = seed
     t0 = time.perf_counter()
@@ -357,6 +363,9 @@ def run(config: dict, sink: list | None = None) -> list[dict]:
     repeats = int(config.get("repeats", 3))
     max_tokens = int(config.get("max_tokens", 64))
     temperature = float(config.get("temperature", 0.0))
+    # hybrid thinkers fill reasoning_content and leave content empty;
+    # --no-think sends the template toggle (probe-verified engine-neutral)
+    no_think = bool(config.get("no_think", False))
     seed = config.get("seed", 7)
     timeout = float(config.get("timeout", 120))
 
@@ -369,7 +378,7 @@ def run(config: dict, sink: list | None = None) -> list[dict]:
                     text, wall, ttft, rate = chat_stream(
                         t["url"], t["model"], q["prompt"],
                         max_tokens=max_tokens, temperature=temperature,
-                        seed=seed, timeout=timeout)
+                        seed=seed, timeout=timeout, no_think=no_think)
                 except Exception as e:
                     text, wall, ttft, rate = f"ERROR: {_short(e)}", 0, 0, 0
                 lat.append(wall); tps.append(rate); ttfts.append(ttft)
@@ -441,6 +450,9 @@ def main(argv=None) -> int:
     ap.add_argument("--repeats", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=None)
     ap.add_argument("--temperature", type=float, default=None)
+    ap.add_argument("--no-think", dest="no_think", action="store_true",
+                    help="send chat_template_kwargs enable_thinking=false "
+                         "(hybrid thinkers: content is EMPTY without it)")
     ap.add_argument("--json", dest="json_out", help="write full rows json")
     ap.add_argument("--answers", dest="answers_out",
                     help="write FULL per-sample answers as jsonl "
@@ -482,6 +494,8 @@ def main(argv=None) -> int:
         if val is not None:
             config[key] = val
     config["preflight"] = args.preflight
+    if args.no_think:
+        config["no_think"] = True
 
     print("bench: running...", file=sys.stderr)
     sink: list = [] if args.answers_out else None
