@@ -100,6 +100,14 @@ def post(url: str, payload: dict, timeout: int = 120) -> dict:
         return json.loads(r.read())
 
 
+def get(url: str, timeout: int = 5) -> dict:
+    # e5f09e law: /v1/models is GET-only — POSTing it returns 405 while a
+    # HEALTHY engine serves for 20 minutes, and a file-only gate calls it
+    # a silent death. Readiness probes GET; only completions POST.
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="input", required=True,
@@ -140,7 +148,7 @@ def main() -> int:
                 if proc.poll() is not None:
                     break
                 try:
-                    models = post(f"{base}/v1/models", {}, 5)
+                    models = get(f"{base}/v1/models", 5)
                     ids = [m.get("id") for m in models.get("data", [])]
                     if args.served in ids:
                         loaded = True
