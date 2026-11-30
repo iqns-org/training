@@ -45,17 +45,39 @@ endpoint (never just the bf16) → register with lineage + tier scores.
 STATUS 2026-11-30 (F1 gen-0, all numbers lane-published):
 - holdout 0.8B: NLL 1.5927 vs base 2.1562 (-26.1%) [bfa979]
 - holdout 4B:   NLL 1.3273 vs base 1.8479 (-28.2%) [79d61b]
-- merge 0.8B: true (186/186 applied) [7a0bcf]; 4B: running [267033]
+- merge 0.8B: true (186/186 applied) [7a0bcf]; 4B: TRUE, 8.41GB real
+  bytes, zero problems [267033]
 - AWQ 0.8B: TRUE — W4A16 partial, 766MB vs 1.52GB [a12f10]; registry
-  flipped true (corpora 1eb60e7); 4B chain: merge lands → awq fires
-  (background chain on the real row id).
+  flipped true (corpora 1eb60e7); AWQ 4B: TRUE — W4, 3.11GB vs 8.41GB
+  [60468c, ~14.7min on Ada → obs sample v:2 self-calibrates the 45
+  prior toward reality]. Ratio story consistent: untied/embedding
+  layers stay bf16, so 0.8B→2.0x, 4B→2.7x compression.
+- ZOMBIE INCIDENT 2026-11-30 (all of O1's cost lesson): harness
+  restart killed the chain watcher; the */15 janitor was OOM-killed
+  EVERY tick for the zombie's 11.5h life (45 "Killed" lines, swap 4/4
+  — my parallel tar-into-RAM probes started the thrash). ~$6.6 bound
+  on balance (20.8→13.3; pod record GC'd on terminate, so cost stays
+  None — and cost was NEVER written to rows anyway: `led.update
+  cost=` exists nowhere, a pre-existing uniform under-report).
+  The heal attempt exposed the verdict-authority bug: _harvest fetched
+  the 8.4GB mirror BEFORE the ledger write, the GET died at 290MB
+  ("peer closed…"), resume()'s failure branch wrote `failed` over a
+  lane manifest saying `succeeded, problems: []`. Fixed 02196dd:
+  manifest-status = verdict lands FIRST, mirror faults become
+  mirror_note, only sha mismatch escalates; NET_MARKERS += "peer
+  closed"/"incomplete message body". Third face of ABANDONED IS NOT
+  STALLED: dead watcher ≠ dead pod ≠ dead download. 60468c then ran
+  the fixed path in production clean (verdict+mirror both OK).
 - AWQ recipe (5 deaths mapped): trainer image + ensurepip +
   --no-deps [llmcompressor==0.15.0 compressed-tensors==0.20.1
   loguru]; the tf<=5.21 ceiling is paper, not code (echo proves
   5.22.0+0.15.0 runs).
 - volume: 10GB -> 20GB (REST PATCH /v2/network-volumes/{id}
   {"size":20}, lane drained) — this was the D8-adjacent "volume
-  call"; "finish it" took it.
+  call"; "finish it" took it. HEADROOM NOW ~1.4/20GB (merge 8.41 +
+  awq-4B 2.59 + prior tars): no new stage may publish until register
+  drains the products or the volume grows again — do the size check
+  BEFORE submit, not at the ENOSPC'd finalize.
 - serve/bench/register: BLOCKED on nano0 (host unresolvable since
   Nov 29 — infra session's domain, not rebootable from here);
   eval-nlir cron retries on its return.
