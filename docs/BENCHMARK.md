@@ -61,9 +61,9 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 | option | engine | footprint | verdict |
 |---|---|---|---|
 | 0.8B + LoRA | vLLM | pool ~3.0 G | **LIVE** — the comfortable tier; adapters hot-swap (one-base-many-adapters law) |
-| 0.8B AWQ | vLLM | ~2.2–2.5 G | fits easily; vLLM-AWQ loader verdict = same gate as 4B (e5f09e era) |
+| 0.8B AWQ | vLLM | ~2.2–2.5 G | fits easily; loader verdict **inherited by class** from the 4B gate (feded9: ct-0.17 engine serves ct-0.20.x artifacts) — nano0 boot itself still unattempted |
 | 4B AWQ | vLLM | 4.3–4.6 G (util .55–.6, ctx 4096, seqs ≤2, eager) | **PROVEN 0e1a82+feded9**: vllm 0.34/ct-0.17 serves the ct-0.20.1 artifact — boot 195 s, **9/9 checks** (json exact / echo verbatim / math 42, temp-0 identical, lat 0.13–0.21 s no-think). nano0 boot still unattempted (disk-trap + fleet queue) |
-| 4B GGUF | llama.cpp | **~3.0–3.5 G** | roomiest 4B; CPU build PROBED (no nvcc on node) — mmap weights; raon-1-nano-Q8_0.gguf on the board = GGUF precedent; zero image = no disk trap |
+| 4B GGUF | llama.cpp | **~3.0–3.5 G** | **PROVEN ON-NODE**: 3/3 integrity checks (`--no-think`, TTFT <0.8 s, 6.6 tok/s med), tg 8.0 = eager-era parity; CPU build PROBED (no nvcc) — mmap weights (9 s warm / 53 s cold load); raon-1-nano-Q8_0.gguf = GGUF precedent; zero image = no disk trap |
 | 4B bf16 | any | 8.41 G | IMPOSSIBLE (total RAM incl. OS < model) |
 | 4B/0.8B fp8 | vLLM | ~2.2 G | DEAD on Orin: W8A8 needs Ada/Hopper (sm_87, registry law) |
 | vLLM-0.8B + llama-4B co-serve | both | ~6.4 G | exceeds 4.9 G idle-available — physics enforces the one-engine law |
@@ -116,8 +116,8 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 | probe | unlocks |
 |---|---|
 | ~~e5f09e serve_bench.json~~ → **CLOSED**: 0e1a82 proved engine-serves (served, deterministic); **feded9 = 9/9** with thinking disabled (json/echo/math, lat 0.13–0.21 s). vLLM-vs-ct-crossing = PROVEN for both AWQ artifacts by class |
-| ~~llama-bench pp512/tg128 on q4km~~ → **MEASURED** (nano0, 25 W CPU build, llama.cpp@aa631e0): **pp512 = 28.6 t/s, tg128 = 8.0 t/s** on 2.54 GiB Q4_K_M (4.21 B params). Derived effective read ≈ 22 GB/s (weights-per-token × tg; labeled derived, not datasheet). tg parity with the 0.8B+lora vLLM-EAGER era (7.0 t/s RECORDED) says the 4B-GGUF tier is *usable* on this node at eager-class latency — with zero image and zero pool | Orin-native decode rate ✓ (server rows pending in-flight chain) |
-| ~~llama-server :8001 rows~~ → **measured**: `math` **2/2** (`content="42"`); `json`/`echo` `["",""]` = hybrid thinking in `reasoning_content` (bench reads `content` only). Toggle-probe in flight to settle which field `aa631e0` honors — the two cells then need one corrected-verb re-run |
+| ~~llama-bench pp512/tg128 on q4km~~ → **MEASURED** (nano0, 25 W CPU build, llama.cpp@aa631e0): **pp512 = 28.6 t/s, tg128 = 8.0 t/s** on 2.54 GiB Q4_K_M (4.21 B params). Derived effective read ≈ 22 GB/s (weights-per-token × tg; labeled derived, not datasheet). tg parity with the 0.8B+lora vLLM-EAGER era (7.0 t/s RECORDED) says the 4B-GGUF tier is *usable* on this node at eager-class latency — with zero image and zero pool |
+| ~~llama-server :8001 rows~~ → **CLOSED 3/3** (`--no-think` re-run, recorded vs 60468c): json `{"ok": true}` 2/2, echo verbatim 2/2, math `42` 2/2; TTFT 0.67–0.77 s, decode 6.3–6.9 tok/s (math's "0.0" = the one-token-answer floor bench.py's own docstring names) | the GGUF lane's answer-quality rows — DONE |
 | r4 attribution bench (peer) | the generation curve on the live tier |
 | engine restore + live 0.8B+lora re-bench | refresh §1 rows past the disk-storm era |
 | NLIR comparator non-zero rows (cron) | tier-1/tier-2 for the ir families (evals/last/nlir-base-real.json is currently n:0) |
