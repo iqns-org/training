@@ -74,3 +74,6 @@ after ONE extra artifact landed. Consequence for optionality:
 **anything that needs the vllm image is one artifact away from
 eviction-lockout**; the GGUF lane is the only 4B path whose disk
 footprint (2.6 G + ~100 MB binaries) doesn't re-arm the trap.
+
+See also: docs/BENCHMARK.md — the measures + options dossier this
+node's numbers feed (serving-tier view).
