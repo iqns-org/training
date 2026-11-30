@@ -824,3 +824,40 @@ r5 plan in corpora/generate/iqir/README.md: family gen gated by
 iqir-check, ir-to-nl v2 (the .iq.md sidecars are house style AND
 free seed pairs), diagnosis on REAL refusal codes, bench v3 with
 new ids (v1 lines stay for trend), gbnf from grammar/iqir.ebnf.
+
+## 4. INCIDENT 2026-11-30: serving-lane outage during r4 rollout (facts, same-commit numbers)
+
+Context: r4 train `88bfcf` done 11-29 10:59 (851/851 steps, train_loss 0.1012,
+dataset 2964bfd3757c8aa8/27,758, holdout input c07b822af5956e79; manifest-attested).
+Adapter staged nano0:/home/me/models/cognition08b-r4 (102M, 9 files, listed-verified).
+Deploy patched from LIVE capture: single --lora-modules now kandi, cognition,
+cognition-r3, cognition-r4 — 24 args, Orin flags intact (--enforce-eager,
+--gpu-memory-utilization=0.3, --kv-cache-memory-bytes=650M, parsers).
+Patch race note: an inline truncated-args patch was applied then RESTORED by the
+full-file patch; final state re-verified live (634 chars). LESSON: never hand-embed
+args in a patch string; file-based patches only, verify post-apply.
+
+Rollout blocked >60 min: pod jpqg6 ContainerCreating. Root causes, measured:
+1. imagePullPolicy on vllm backends = IfNotPresent (live jsonpath + render_vllm.py
+   rendered yaml) — NOT the "Always on big LLM images" hazard. BUT 8 of 10 mcp
+   manifests (deploy/app/mcps/manifests/*.yaml) DO set Always — flagged to infra
+   lane: restart of those pods becomes registry-availability-dependent; on a
+   control-plane crash (below) that is exactly the chicken-egg we hit.
+2. The vllm image record is GONE from nano0's containerd: k3s crictl images = 7
+   images (all small: runner/docker-cli/pause/rmcp-probe), while the content dir
+   holds 25.8G of orphaned blobs — consistent with the 11-29 11:08 nano0 unclean
+   reboot (leftover containerd-shim cgroups in journal). The Pulling-event storm
+   was a REAL re-pull attempt, not policy noise.
+3. Pull could not run: crictl pull -> "error reading from server: EOF"; CRI socket
+   refused minutes later; enP8p1s0 RX measured 0 MB/35s. k3s-agent nano0 flapping
+   active->activating. WAN itself fine (registry-1.docker.io 401 in 0.8s).
+4. Identity/RBAC breakage (matches infra branch d032-identity, peer lane):
+   journalctl 14:18 — system:node:nano0 "cannot list configmaps" vllm-backends/
+   forgejo-runner-nano-config/rmcp-probe-config, "node: no relationship found";
+   system:k3s-controller cannot list endpointslices; system:kube-proxy cannot list
+   servicecidrs. Plus: pi00 k3s.service FAILED exit-code 13:56 (server was up
+   since 11-23; load avg 21 on pi00, cargo building there).
+   -> THIS is why the pod sits ContainerCreating: kubelet cannot sync the
+   configmap volumes (FailedMount "failed to sync configmap cache").
+   Cluster recovery is the peer's lane; the r4 patch is in etcd and will roll
+   when node auth heals. Watcher armed; bench proceeds on ENGINE UP.
