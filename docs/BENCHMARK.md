@@ -53,7 +53,7 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 | 0.8B AWQ (a12f10) | 766 M | ratio 2.0×; int4 linears + bf16 GDN/embed |
 | 4B bf16 merge (267033) | 8.41 G | exceeds node's usable RAM — never serveable bf16 here |
 | 4B AWQ (60468c) | 3.11 G | ratio 2.7×; I32 1.785 (=7.14/4 exact: ALL linears W4, GDN included) + F16 1.329 (embed table 1.271 G = the cost; lm_head TIED → free) |
-| 4B GGUF Q4_K_M (gguf4b) | ~2.6 G est | embeds ride q8 — the table vLLM cannot shrink; building PROBED session |
+| 4B GGUF Q4_K_M (gguf4b) | **2.74 G measured** (`/home/me/models/qwen35-4b-q4km.gguf`, nano0) | embeds ride q8 — the table vLLM cannot shrink; produced by llama.cpp@aa631e0 on-node (build 9 min, convert+quant ~15 min, all userspace, 29 G still free) |
 | GDN KV (config-derived) | **32 KB/token** | 8 of 32 layers hold KV (interval 4, 4 kv-heads × 256); 4K×2 seqs ≈ 268 MB; GDN state ~25 MB/seq |
 
 ## 4. The options matrix on nano0
@@ -62,7 +62,7 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 |---|---|---|---|
 | 0.8B + LoRA | vLLM | pool ~3.0 G | **LIVE** — the comfortable tier; adapters hot-swap (one-base-many-adapters law) |
 | 0.8B AWQ | vLLM | ~2.2–2.5 G | fits easily; vLLM-AWQ loader verdict = same gate as 4B (e5f09e era) |
-| 4B AWQ | vLLM | 4.3–4.6 G (util .55–.6, ctx 4096, seqs ≤2, eager) | arithmetic-fits, NEVER attempted; vl-4b's 0/0 was the VL tax (512-ctx), not this math; loader question decided by e5f09e |
+| 4B AWQ | vLLM | 4.3–4.6 G (util .55–.6, ctx 4096, seqs ≤2, eager) | **engine-serves PROVEN 0e1a82** (vllm 0.34/ct-0.17 loaded the ct-0.20.1 artifact on Ada: boot 190 s, ~38 tok/s, temp-0 identical 3/3); nano0 boot still unattempted (disk-trap + fleet queue) |
 | 4B GGUF | llama.cpp | **~3.0–3.5 G** | roomiest 4B; CPU build PROBED (no nvcc on node) — mmap weights; raon-1-nano-Q8_0.gguf on the board = GGUF precedent; zero image = no disk trap |
 | 4B bf16 | any | 8.41 G | IMPOSSIBLE (total RAM incl. OS < model) |
 | 4B/0.8B fp8 | vLLM | ~2.2 G | DEAD on Orin: W8A8 needs Ada/Hopper (sm_87, registry law) |
@@ -115,9 +115,9 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 
 | probe | unlocks |
 |---|---|
-| **e5f09e** serve_bench.json | the vLLM-vs-ct-0.20.1 loader verdict — decides §4 rows for BOTH AWQ artifacts, everywhere |
-| llama-bench pp512/tg128 on q4km | real 25 W tok/s + derived bandwidth (the number tegrastats can't give without root) |
-| llama-server :8001 idle RSS | §5.3's reclaim claim → measured |
+| ~~e5f09e serve_bench.json~~ → **answered**: e5f09e died of MY POST-to-GET readiness bug while the engine served 20 min healthy; **0e1a82 = verdict `served`** (boot 190 s, ~38 tok/s, temp-0 deterministic 3/3) — the ct-0.17↔0.20.1 loader crossing WORKS on vllm 0.34. Last cells: no-think re-run (grading answers, not thinking blocks) | registry PARTIAL → PROVEN for both AWQ artifacts |
+| llama-bench pp512/tg128 on q4km | real 25 W tok/s + derived bandwidth (the number tegrastats can't give without root) — RUNNING on-node |
+| llama-server :8001 bench (qtrain probes via /no_think) | the GGUF lane's answer-quality rows — RUNNING (server timeout-capped 30 min, one-engine law) |
 | r4 attribution bench (peer) | the generation curve on the live tier |
 | engine restore + live 0.8B+lora re-bench | refresh §1 rows past the disk-storm era |
 | NLIR comparator non-zero rows (cron) | tier-1/tier-2 for the ir families (evals/last/nlir-base-real.json is currently n:0) |
