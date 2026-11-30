@@ -166,8 +166,14 @@ def main() -> int:
                                "latency_s": None, "answer": ""}
                         t1 = time.time()
                         try:
+                            # 0e1a82 law: hybrid thinker — without the
+                            # template toggle, budget-48 probes grade the
+                            # REASONING, not the answer (all three rows
+                            # ended mid-</think>, deterministically).
                             r = post(f"{base}/v1/chat/completions", {
                                 "model": args.served,
+                                "chat_template_kwargs": {
+                                    "enable_thinking": False},
                                 "messages": [{"role": "user",
                                               "content": prompt}],
                                 "temperature": 0, "max_tokens": 48,
