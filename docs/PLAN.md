@@ -78,9 +78,21 @@ STATUS 2026-11-30 (F1 gen-0, all numbers lane-published):
   awq-4B 2.59 + prior tars): no new stage may publish until register
   drains the products or the volume grows again — do the size check
   BEFORE submit, not at the ENOSPC'd finalize.
-- serve/bench/register: BLOCKED on nano0 (host unresolvable since
-  Nov 29 — infra session's domain, not rebootable from here);
-  eval-nlir cron retries on its return.
+- serve/bench/register: BLOCKED on nano0 — RESCRIBED 2026-11-30
+  afternoon: the "offline host" was DEAD .lan NAMES (both nodes answer
+  mDNS .local; ssh config carried this truth since Nov 24 and I
+  tripped on it anyway). nano0 now: reachable, both AWQ products
+  registered (awq08b/awq4b, sha-verified), but in a DISK DOOM-LOOP
+  (96%: vllm image ~30G vs 116G root -> kubelet GC eats the pull ->
+  ContainerStatusUnknown x2; peer session owns the fix, I don't
+  fight fleet churn). Serving lane therefore: (1) cloud serve-bench
+  STAGE on d9417a (RTX 2000 Ada, closes the vLLM PARTIAL law for
+  60468c; serve-bench kind built on the awq graveyard: --target
+  prefix pip, no venv gamble, ensurepip, pinned, stack echo);
+  (2) GGUF lane: 4B merge -> llama.cpp Q4_K_M (~2.6GB, q8 embeds —
+  the table vLLM cannot shrink; Orin working set ~3.2-3.5GB fits
+  the 6Gi limit with headroom; upstream support cited PRs #19468/
+  #20119) — resumable fetch->rsync->convert chain on nano0.
 - laws proven in production during the chain: dup-stage gate (my own
   triple-submit contained to ONE pod — 547a06/3b2fa1/713402 refused,
   9dfe05 law holding); row-deadline (485a22) enforced correctly —

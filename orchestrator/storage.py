@@ -56,8 +56,19 @@ def presign(method: str, object_key: str, expires: int = 48 * 3600,
             extra_headers: dict[str, str] | None = None,
             public: bool = False) -> str:
     """Pre-signed URL for GET/PUT of bucket/object_key (path-style).
-    public=True signs against S3_PUBLIC_ENDPOINT (URLs handed to pods)."""
-    c = _cfg(public=public)
+    public=True signs against S3_PUBLIC_ENDPOINT (URLs handed to pods).
+    RUNPOD LANE CANNOT USE THIS: the gateway answers query-auth with
+    401 'missing Authorization header' (measured 2026-11-30) — it
+    supports NO presign at all (s3_request docstring law, re-proven the
+    hard way when vol_presign looked elegant). Cross-host lane pulls
+    ride a header-signed relay instead: tmp/fetch-merge.py shape."""
+    return _presign_cfg(_cfg(public=public), method, object_key,
+                        expires, extra_headers)
+
+
+def _presign_cfg(c: dict, method: str, object_key: str,
+                 expires: int, extra_headers: dict[str, str] | None
+                 ) -> str:
     now = dt.datetime.now(dt.UTC)
     date = now.strftime("%Y%m%dT%H%M%SZ")
     day = now.strftime("%Y%m%d")
