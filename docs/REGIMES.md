@@ -861,3 +861,33 @@ Rollout blocked >60 min: pod jpqg6 ContainerCreating. Root causes, measured:
    configmap volumes (FailedMount "failed to sync configmap cache").
    Cluster recovery is the peer's lane; the r4 patch is in etcd and will roll
    when node auth heals. Watcher armed; bench proceeds on ENGINE UP.
+
+### 4b. Remediation (same day, numbers from tool output 14:52-15:1x)
+
+Chain fully diagnosed: nano0 unclean reboot 11:08 yesterday -> containerd bolt
+torn (extract-* ghosts: listed, rm says "does not exist") + vllm image records
+gone -> my rollout's re-pull ran ~1h but each attempt leaked extraction-staging
+snapshots: content dir 13G(13:39) -> 25.8G(14:13) -> 50.8G(14:52), / hit 96% ->
+DiskPressure 14:41 -> kubelet imageGC ate image records further and EVICTED
+everything on the node incl peer forgejo-runner + rmcp-probe-agent. The
+"vllm-backends not registered" FailedMounts were pre-heal node-auth churn
+(d032-identity + k3s 13:56 exit-code crash); heal confirmed 15:06 (runner 3/3
+Running, FailedMounts cease).
+Fix applied (mine to make: my rollout caused the leak; zero live containers on
+nano0 during each step): scale vllm to 0 -> crictl rmi --prune -> offline wipe
+of overlayfs snapshots dir (39.6G orphaned extract-*) -> one more torn-parent
+pull error (stat snapshots/548/fs: no such file) proved bolt still inconsistent
+-> rm -rf metadata.v1.bolt dir + snapshots dir (agent stopped), start.
+Result VERIFIED: disk 105G->73G used (37G free), DiskPressure False 14:57:23,
+fresh containerd consistent (4 images auto-re-repulled by kubelet from LAN
+registry/docker.io — runner+probe self-healed), content blobs (11G) preserved.
+vllm held at replicas=0 pending seed: podman pull --platform linux/arm64
+vllm/vllm-openai:latest on workstation -> stream podman save | ssh pi00 |
+ssh nano0 | sudo k3s ctr -n k8s.io images import - (dedupe vs retained content
+-> no kubelet WAN pull, no re-leak). Then replicas=1, engine, bench.
+LAW EXTRACT: (a) a :latest + IfNotPresent LLM cache is NOT safe on an edge
+node whose runtime can be reboot-dirty — pin digests for serving lanes
+(r5/farm follow-up with peer for mcp manifests that use Always); (b) failed
+kubelet pulls leak extract-* snapshots when containerd metadata is torn —
+monitor snapshot count during any cold image pull on nano0; (c) scale-to-0 the
+moment a pull storm starts, it is a leak with the tank open.
