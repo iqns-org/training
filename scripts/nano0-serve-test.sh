@@ -11,8 +11,10 @@
 #   MODEL=foo SERVED=foo MAXLEN=8192 ./scripts/nano0-serve-test.sh
 #   PROMPT="..." ./scripts/nano0-serve-test.sh
 #
-# Prereqs: ssh me@pi00.lan kubectl works; the artifact is registered on
+# Prereqs: ssh me@pi00.local kubectl works; the artifact is registered on
 # nano0 at /home/me/models/<MODEL> (qtrain register).
+# NOTE 2026-11-30: hostnames are .local (mDNS) — the .lan zone went dark
+# ~Nov 29; see AS-BUILT §7 erratum.
 set -euo pipefail
 
 MODEL="${MODEL:?set MODEL to the /home/me/models/<dir> name}"
@@ -21,7 +23,7 @@ MAXLEN="${MAXLEN:-4096}"
 GPUMEM="${GPUMEM:-0.5}"
 PORT="${PORT:-8000}"
 PROMPT="${PROMPT:-Describe in one sentence what makes a community kitchen welcoming.}"
-K="ssh me@pi00.lan k3s kubectl"
+K="ssh me@pi00.local k3s kubectl"
 
 restore() {
   $K -n quadra delete pod serve-test --ignore-not-found --wait=false || true
@@ -37,7 +39,7 @@ for _ in $(seq 1 20); do
   [ -z "${rdy:-}" ] && break; sleep 6
 done
 sleep 8
-ssh me@nano0.lan 'free -m | head -2'
+ssh me@nano0.local 'free -m | head -2'
 
 echo "[serve-test] booting $SERVED on the cluster-cached image..."
 $K apply -f - <<YAML
@@ -93,12 +95,22 @@ spec:
 YAML
 
 $K -n quadra wait --for=condition=Ready pod/serve-test --timeout=660s
-curl -s -m 8 "http://nano0.lan:$PORT/v1/models" | head -c 300; echo
+curl -s -m 8 "http://nano0.local:$PORT/v1/models" | head -c 300; echo
 echo "=== completion ==="
-curl -s -m 60 "http://nano0.lan:$PORT/v1/chat/completions" \
+curl -s -m 60 "http://nano0.local:$PORT/v1/chat/completions" \
   -H 'Content-Type: application/json' \
   -d "{\"model\": \"$SERVED\", \"messages\": [{\"role\": \"user\", \"content\": \"$PROMPT\"}], \"max_tokens\": 60, \"temperature\": 0.6}" \
   | head -c 900; echo
+
+# HOLD=1: leave the endpoint UP for a full harness run (e.g. `qtrain bench`)
+# against it. The EXIT trap still restores qwen, so the release is just a
+# file the caller touches when done — teardown-on-exit is never caller-owned.
+if [ "${HOLD:-0}" = "1" ]; then
+  STOP="${HOLD_STOP:-/tmp/qtrain-hold-stop}"
+  echo "[serve-test] HOLD=1: endpoint live at http://nano0.local:$PORT (model=$SERVED); touch $STOP to release (capped at 1h — a dead caller must never strand qwen paused)"
+  for _ in $(seq 720); do [ -f "$STOP" ] && break; sleep 5; done
+  echo "[serve-test] hold released (file or 1h cap)"
+fi
 
 # restore happens via trap (delete pod + scale back)
 echo "[serve-test] validation done; restoring qwen"

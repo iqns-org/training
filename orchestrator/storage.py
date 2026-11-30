@@ -26,7 +26,7 @@ class StorageError(RuntimeError):
 
 def _cfg(public: bool = False) -> dict:
     # env contract: caller loads .env (cli main / tests set os.environ).
-    endpoint = os.environ.get("S3_ENDPOINT", "http://pi00.lan:30900").rstrip("/")
+    endpoint = os.environ.get("S3_ENDPOINT", "http://pi00.local:30900").rstrip("/")
     if public:
         endpoint = os.environ.get("S3_PUBLIC_ENDPOINT", endpoint).rstrip("/")
     key = os.environ.get("S3_ACCESS_KEY", "")
@@ -189,7 +189,7 @@ def _lane_dir() -> str | None:
 
 
 def _default_host() -> str:
-    return os.environ.get("LOCAL_SSH_HOST", "me@pi00.lan")
+    return os.environ.get("LOCAL_SSH_HOST", "me@pi00.local")
 
 
 def host_put(key: str, data: bytes) -> None:

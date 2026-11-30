@@ -69,7 +69,7 @@ fi
 echo
 echo "next (Forgejo side, once, by hand):"
 echo "  1. create repo quadra/corpora (private, NO mirror)"
-echo "  2. git -C $CORP remote add origin ssh://git@pi00.lan:30022/quadra/corpora.git"
+echo "  2. git -C $CORP remote add origin ssh://git@pi00.local:30022/quadra/corpora.git"
 echo "  3. git -C $CORP push -u origin main"
 echo "then in training: export CORPORA_DIR=$CORP (or .env) and follow SPEC §13"
 echo "for the training-side history rewrite."

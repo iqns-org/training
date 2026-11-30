@@ -12,7 +12,7 @@ you?"), persona state ("How are you feeling?"), plus instruction
 follow-through, JSON compliance, and a tiny world-model probe. Every
 dimension is overridable via --config:
 
-  {"targets": [{"name": "lora", "url": "http://nano0.lan:8000",
+  {"targets": [{"name": "lora", "url": "http://nano0.local:8000",
                 "models": ["kandi"]}],
    "questions": [{"id": "identity", "prompt": "Who are you?",
                   "check": "contains:kandi"}],

@@ -426,6 +426,15 @@ curriculum proposal.
 
 ## 7. Serving lane, live truth (2026-11-26, verified against the fleet)
 
+**ERRATUM 2026-11-30 (measured):** the `.lan` zone is DARK since ~Nov 29 —
+that, not a dead host, was the "nano0 offline" saga. Both nodes answer
+mDNS: `nano0.local`=192.168.20.139 (ssh:22 OPEN from the controller;
+the "LAN 22: No route to host" below was a pi00-side observation),
+`pi00.local`=192.168.20.181 (`ssh me@pi00.local k3s kubectl` works —
+nodes Ready). Toolchain defaults flipped `.lan`→`.local` (storage,
+local provider, serve-test, sync/split scripts, .env). The vllm-qwen3-05
+outage root cause: image GC'd off the Orin, ~1 h re-pull at ~12 MB/s.
+
 `vllm-qwen3-05` deployment (k3s ns quadra, node nano0 — tegra/arm64
 kernel = Jetson; hostNetwork pod, so its IP IS the node's 10.9.0.2).
 It answers on both ifaces for HTTP (10.9.0.2:8000 and LAN

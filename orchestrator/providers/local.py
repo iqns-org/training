@@ -9,7 +9,7 @@ v1 targets pi00 CPU (ONNX export, int8 quantize, eval, merge). GPU
 jobs on nano0 reuse the same Job path with a nodeSelector + per-node
 volume once needed (arm64 CUDA images are a separate build).
 
-Image pull runs on-node (arm64!). LOCAL_SSH_HOST default me@pi00.lan.
+Image pull runs on-node (arm64!). LOCAL_SSH_HOST default me@pi00.local.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class LocalProvider:
 
     def __init__(self, ssh_host: str | None = None):
         self.host = (ssh_host or os.environ.get("LOCAL_SSH_HOST",
-                                                "me@pi00.lan"))
+                                                "me@pi00.local"))
         self.node = self.host.rsplit("@", 1)[-1].split(".")[0]  # pi00
 
     # -- ssh/kubectl plumbing --------------------------------------------

@@ -14,7 +14,7 @@
 #
 # Config (env or .env):
 #   SRC_REF   default: ${MIRROR_REF:-ghcr.io/iqns-org/trainer}
-#   DST_REF   default: ${CANONICAL_REF:-pi00.lan:30080/quadra/trainer}
+#   DST_REF   default: ${CANONICAL_REF:-pi00.local:30080/quadra/trainer}
 #   SRC_USER/SRC_TOKEN, DST_USER/DST_TOKEN  (omit for public sources)
 #
 # Typical cron (infra side): sync recent tags every deploy / hourly.
@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$ROOT/.env" ] && { set -a; . "$ROOT/.env"; set +a; }
 
 SRC_REF="${SRC_REF:-${MIRROR_REF:-ghcr.io/iqns-org/trainer}}"
-DST_REF="${DST_REF:-${CANONICAL_REF:-pi00.lan:30080/quadra/trainer}}"
+DST_REF="${DST_REF:-${CANONICAL_REF:-pi00.local:30080/quadra/trainer}}"
 
 if [ $# -lt 1 ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   sed -n '2,21p' "$0"; exit 64
