@@ -52,6 +52,13 @@ STATUS 2026-11-30 (F1 gen-0, all numbers lane-published):
   [60468c, ~14.7min on Ada → obs sample v:2 self-calibrates the 45
   prior toward reality]. Ratio story consistent: untied/embedding
   layers stay bf16, so 0.8B→2.0x, 4B→2.7x compression.
+  SERVE-BENCH PROVEN (feded9): vllm 0.34 loads+answers the artifact
+  9/9 no-think (boot 195s, lat 0.13-0.21s, temp-0 deterministic) —
+  the ct-0.17-loader x 0.20.1-artifact crossing works; PARTIAL gate
+  CLOSED for the AWQ line (corpora f028b60). Stage births along the
+  way: d9417a (:8000 neighbor collision + gate-silent-success bug —
+  fixed da0584f: gate can fail a run, never unfail one), e5f09e
+  (POST-to-GET 405 metronome while the engine served fine).
 - ZOMBIE INCIDENT 2026-11-30 (all of O1's cost lesson): harness
   restart killed the chain watcher; the */15 janitor was OOM-killed
   EVERY tick for the zombie's 11.5h life (45 "Killed" lines, swap 4/4

@@ -62,7 +62,7 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 |---|---|---|---|
 | 0.8B + LoRA | vLLM | pool ~3.0 G | **LIVE** — the comfortable tier; adapters hot-swap (one-base-many-adapters law) |
 | 0.8B AWQ | vLLM | ~2.2–2.5 G | fits easily; vLLM-AWQ loader verdict = same gate as 4B (e5f09e era) |
-| 4B AWQ | vLLM | 4.3–4.6 G (util .55–.6, ctx 4096, seqs ≤2, eager) | **engine-serves PROVEN 0e1a82** (vllm 0.34/ct-0.17 loaded the ct-0.20.1 artifact on Ada: boot 190 s, ~38 tok/s, temp-0 identical 3/3); nano0 boot still unattempted (disk-trap + fleet queue) |
+| 4B AWQ | vLLM | 4.3–4.6 G (util .55–.6, ctx 4096, seqs ≤2, eager) | **PROVEN 0e1a82+feded9**: vllm 0.34/ct-0.17 serves the ct-0.20.1 artifact — boot 195 s, **9/9 checks** (json exact / echo verbatim / math 42, temp-0 identical, lat 0.13–0.21 s no-think). nano0 boot still unattempted (disk-trap + fleet queue) |
 | 4B GGUF | llama.cpp | **~3.0–3.5 G** | roomiest 4B; CPU build PROBED (no nvcc on node) — mmap weights; raon-1-nano-Q8_0.gguf on the board = GGUF precedent; zero image = no disk trap |
 | 4B bf16 | any | 8.41 G | IMPOSSIBLE (total RAM incl. OS < model) |
 | 4B/0.8B fp8 | vLLM | ~2.2 G | DEAD on Orin: W8A8 needs Ada/Hopper (sm_87, registry law) |
@@ -115,7 +115,7 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 
 | probe | unlocks |
 |---|---|
-| ~~e5f09e serve_bench.json~~ → **answered**: e5f09e died of MY POST-to-GET readiness bug while the engine served 20 min healthy; **0e1a82 = verdict `served`** (boot 190 s, ~38 tok/s, temp-0 deterministic 3/3) — the ct-0.17↔0.20.1 loader crossing WORKS on vllm 0.34. Last cells: no-think re-run (grading answers, not thinking blocks) | registry PARTIAL → PROVEN for both AWQ artifacts |
+| ~~e5f09e serve_bench.json~~ → **CLOSED**: 0e1a82 proved engine-serves (served, deterministic); **feded9 = 9/9** with thinking disabled (json/echo/math, lat 0.13–0.21 s). vLLM-vs-ct-crossing = PROVEN for both AWQ artifacts by class |
 | llama-bench pp512/tg128 on q4km | real 25 W tok/s + derived bandwidth (the number tegrastats can't give without root) — RUNNING on-node |
 | llama-server :8001 bench (qtrain probes via /no_think) | the GGUF lane's answer-quality rows — RUNNING (server timeout-capped 30 min, one-engine law) |
 | r4 attribution bench (peer) | the generation curve on the live tier |

@@ -55,6 +55,9 @@ policy.
 
 ## 4. Pending probes (finish this dossier)
 
+- ~~vLLM-vs-AWQ gate~~ CLOSED off-node: `0e1a82`+`feded9` proved
+  vllm 0.34 serves the 4B artifact 9/9 on Ada — this node's 4B-vLLM
+  row is now a DISK question (the 30 G image trap), not a format one.
 - `llama-bench` pp512/tg128 on the Q4_K_M artifact — build targets
   already include it → real tok/s at 25 W and a derived bandwidth
   figure (replaces the datasheet number we cannot probe without
