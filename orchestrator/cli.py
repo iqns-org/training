@@ -374,6 +374,10 @@ def cmd_bench(args):
         argv += ["--record"]
     if args.run:
         argv += ["--run", args.run]
+    if args.answers:
+        argv += ["--answers", args.answers]
+    if not args.preflight:
+        argv += ["--no-preflight"]
     raise SystemExit(bench.main(argv))
 
 
@@ -648,6 +652,10 @@ def build_parser():
                    help="key the recording on an artifact run id")
     s.add_argument("--json", dest="json", help="write rows json here")
     s.add_argument("--csv", dest="csv", help="write rows csv here")
+    s.add_argument("--answers", dest="answers",
+                   help="write FULL per-sample answers jsonl here")
+    s.add_argument("--no-preflight", dest="preflight", action="store_false",
+                   help="skip the live-engine probe (offline replay only)")
     s.set_defaults(func=cmd_bench)
 
     s = sub.add_parser("evals", help="eval-history ledger: recorded bench "
