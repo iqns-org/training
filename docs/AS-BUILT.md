@@ -431,8 +431,12 @@ that, not a dead host, was the "nano0 offline" saga. Both nodes answer
 mDNS: `nano0.local`=192.168.20.139 (ssh:22 OPEN from the controller;
 the "LAN 22: No route to host" below was a pi00-side observation),
 `pi00.local`=192.168.20.181 (`ssh me@pi00.local k3s kubectl` works —
-nodes Ready). Toolchain defaults flipped `.lan`→`.local` (storage,
-local provider, serve-test, sync/split scripts, .env). The vllm-qwen3-05
+nodes Ready). NUANCE (same day): mDNS blips transiently under memory
+pressure (nsswitch is `files mdns4_minimal [NOTFOUND=return] dns` — a
+blip means NO fallback). Single human commands tolerate `.local`;
+chained automation must not — nano0-serve-test.sh and bin/eval-nlir
+use IP literals now. Toolchain defaults flipped `.lan`→`.local`
+(storage, local provider, sync/split scripts, .env). The vllm-qwen3-05
 outage root cause: image GC'd off the Orin, ~1 h re-pull at ~12 MB/s.
 
 `vllm-qwen3-05` deployment (k3s ns quadra, node nano0 — tegra/arm64
