@@ -117,7 +117,7 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 |---|---|
 | ~~e5f09e serve_bench.json~~ → **CLOSED**: 0e1a82 proved engine-serves (served, deterministic); **feded9 = 9/9** with thinking disabled (json/echo/math, lat 0.13–0.21 s). vLLM-vs-ct-crossing = PROVEN for both AWQ artifacts by class |
 | ~~llama-bench pp512/tg128 on q4km~~ → **MEASURED** (nano0, 25 W CPU build, llama.cpp@aa631e0): **pp512 = 28.6 t/s, tg128 = 8.0 t/s** on 2.54 GiB Q4_K_M (4.21 B params). Derived effective read ≈ 22 GB/s (weights-per-token × tg; labeled derived, not datasheet). tg parity with the 0.8B+lora vLLM-EAGER era (7.0 t/s RECORDED) says the 4B-GGUF tier is *usable* on this node at eager-class latency — with zero image and zero pool | Orin-native decode rate ✓ (server rows pending in-flight chain) |
-| llama-server :8001 bench (qtrain probes via /no_think) | the GGUF lane's answer-quality rows — RUNNING (server timeout-capped 30 min, one-engine law) |
+| ~~llama-server :8001 rows~~ → **partially closed**: `math` **2/2** (content `42`), but `json`/`echo` came back `["",""]` — thinking went to `reasoning_content`, which `bench.py` doesn't read. Toggle-probe in flight (chat_template_kwargs vs thinking vs /no_think-suffix): whichever `aa631e0` honors fixes the last two cells |
 | r4 attribution bench (peer) | the generation curve on the live tier |
 | engine restore + live 0.8B+lora re-bench | refresh §1 rows past the disk-storm era |
 | NLIR comparator non-zero rows (cron) | tier-1/tier-2 for the ir families (evals/last/nlir-base-real.json is currently n:0) |
