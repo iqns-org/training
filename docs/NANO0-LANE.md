@@ -58,10 +58,10 @@ policy.
 - ~~vLLM-vs-AWQ gate~~ CLOSED off-node: `0e1a82`+`feded9` proved
   vllm 0.34 serves the 4B artifact 9/9 on Ada — this node's 4B-vLLM
   row is now a DISK question (the 30 G image trap), not a format one.
-- `llama-bench` pp512/tg128 on the Q4_K_M artifact — build targets
-  already include it → real tok/s at 25 W and a derived bandwidth
-  figure (replaces the datasheet number we cannot probe without
-  tegrastats/root).
+- `llama-bench` pp512/tg128 → **DONE**: 28.6 / 8.0 t/s (25 W CPU,
+  derived ~22 GB/s effective). mmap corroboration: server loaded the
+  2.54 GiB model in **9 s** (log timestamps) — page-cache-backed,
+  not RAM-pinned.
 - llama-server idle RSS under load (probe at :8001 bench).
 - vLLM python RSS on aarch64 (next engine boot on the standing
   deployment).

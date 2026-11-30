@@ -116,7 +116,7 @@ law); for the persona/UX lane it is not — hence §5 idea #1.
 | probe | unlocks |
 |---|---|
 | ~~e5f09e serve_bench.json~~ → **CLOSED**: 0e1a82 proved engine-serves (served, deterministic); **feded9 = 9/9** with thinking disabled (json/echo/math, lat 0.13–0.21 s). vLLM-vs-ct-crossing = PROVEN for both AWQ artifacts by class |
-| llama-bench pp512/tg128 on q4km | real 25 W tok/s + derived bandwidth (the number tegrastats can't give without root) — RUNNING on-node |
+| ~~llama-bench pp512/tg128 on q4km~~ → **MEASURED** (nano0, 25 W CPU build, llama.cpp@aa631e0): **pp512 = 28.6 t/s, tg128 = 8.0 t/s** on 2.54 GiB Q4_K_M (4.21 B params). Derived effective read ≈ 22 GB/s (weights-per-token × tg; labeled derived, not datasheet). tg parity with the 0.8B+lora vLLM-EAGER era (7.0 t/s RECORDED) says the 4B-GGUF tier is *usable* on this node at eager-class latency — with zero image and zero pool | Orin-native decode rate ✓ (server rows pending in-flight chain) |
 | llama-server :8001 bench (qtrain probes via /no_think) | the GGUF lane's answer-quality rows — RUNNING (server timeout-capped 30 min, one-engine law) |
 | r4 attribution bench (peer) | the generation curve on the live tier |
 | engine restore + live 0.8B+lora re-bench | refresh §1 rows past the disk-storm era |
