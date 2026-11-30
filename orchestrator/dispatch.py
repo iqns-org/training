@@ -297,8 +297,8 @@ def _finish_done(run_id: str, started: float, price_hr, get_run=None,
                     seconds=round(time.time() - started))
 
 
-JOB_KINDS = ("train", "merge", "onnx", "int8", "awq", "ablate",
-             "holdout")   # noqa: F841 re-export
+JOB_KINDS = ("train", "merge", "onnx", "int8", "awq", "serve-bench",
+             "ablate", "holdout")   # noqa: F841 re-export
 
 
 def _pod_hint(domain=None, recipe=None, parent=None) -> str:
@@ -1911,6 +1911,36 @@ STAGE_SPECS = {
             # base at full precision; 10 never met a 4B qwen3.5 (registry:
             # awq untested on the hybrid — the pilot corrects this number)
             "min_vram": 16},
+    "serve-bench": {"script": "serve_bench.py",
+                    "required": ["serve_bench.json"],
+                    "gpu": True, "needs_dataset": False,
+                    "image": "trainer",
+                    # PARTIAL-gate stage (a12f10 law: PRODUCT exists !=
+                    # ENGINE serves it). The prelude NEVER pip-installs
+                    # into the axolotl venv — 52e877 died
+                    # 'StrictDataclassFieldValidationError' the moment a
+                    # resolver swapped torch/tf under a coherent stack.
+                    # vLLM is a whole torch world (2.14 + nvidia-*);
+                    # --target /tmp/vlibs keeps it in a private prefix
+                    # the image cannot import from, and the script sets
+                    # PYTHONPATH=/tmp/vlibs on the api_server CHILD
+                    # only. No `python -m venv` gamble either: whether
+                    # the axolotl interpreter ships the venv module is
+                    # an UNPROVEN image fact (5-death law). Disk: ~14
+                    # GB closure rides the default 30 GB pod disk.
+                    "prelude": "python -m ensurepip --upgrade 2>&1 | tail -1;"
+                               " python -m pip install -q --no-cache-dir"
+                               " --target /tmp/vlibs vllm==0.34.0"
+                               " && PYTHONPATH=/tmp/vlibs python -c 'import"
+                               " vllm, transformers, torch; print(\"stack:\","
+                               " vllm.__version__, transformers.__version__,"
+                               " torch.__version__)'",
+                    "max_price_hr": 0.80,
+                    # 45 PRIOR, deliberately generous: datacenter pip
+                    # of the full vLLM closure dominates (~10 min), boot
+                    # + first-request warmup ~10, probes minutes. The
+                    # obs median self-calibrates like awq's did.
+                    "min_vram": 16},
 }
 
 POSTPROC_PIN = ("ghcr.io/iqns-org/postproc"

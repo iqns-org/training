@@ -114,3 +114,44 @@ def test_remap_adapter_dir_toggles_namespace(tmp_path):
     assert "base_model.model.model.language_model.layers.0.mlp" \
         ".up_proj.lora_A.default.weight" in [k for k in rk
                                              if k != "__metadata__"]
+
+
+def test_serve_bench_scoring():
+    import serve_bench as sb
+    assert sb.score("json", '{"ok": true}') is True
+    assert sb.score("json", 'here you go: not json') is False
+    assert sb.score("contains:42", "The answer is 42.") is True
+    assert sb.score("contains:42", "forty-two") is False
+    assert sb.score("none", "") is True
+    assert sb.score("coherent", "words") is True   # fallback non-empty
+
+
+def test_serve_bench_stage_registered():
+    from orchestrator import dispatch
+    spec = dispatch.STAGE_SPECS["serve-bench"]
+    assert spec["script"] == "serve_bench.py"
+    assert "serve_bench.json" in spec["required"]
+    assert spec["image"] == "trainer" and spec["min_vram"] == 16
+    # 52e877 law: nothing may pip INTO the venv — only --target prefixes
+    assert "--target /tmp/vlibs" in spec["prelude"]
+    assert "ensurepip" in spec["prelude"]
+    from pathlib import Path
+    p = Path(dispatch.__file__).parent.parent / "postproc" / "serve_bench.py"
+    assert p.is_file()
+    import py_compile
+    py_compile.compile(str(p), doraise=True)
+
+
+def test_serve_bench_model_summary(tmp_path):
+    import struct
+    import serve_bench as sb
+    hdr = {"w": {"dtype": "BF16", "shape": [100, 100],
+                 "data_offsets": [0, 20000]},
+           "q": {"dtype": "I32", "shape": [50],
+                 "data_offsets": [20000, 20200]}}
+    raw = json.dumps(hdr).encode()
+    blob = struct.pack("<Q", len(raw)) + raw
+    (tmp_path / "model.safetensors").write_bytes(blob)
+    s = sb.model_summary(str(tmp_path))
+    assert s["dtype_bytes"]["BF16"] == 20000
+    assert s["dtype_bytes"]["I32"] == 200

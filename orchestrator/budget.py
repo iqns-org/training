@@ -68,6 +68,9 @@ EST_MINUTES = {"merge": 45, "onnx": 20, "int8": 8, "awq": 45,
                # --max-runtime/--max-cost at submit until the
                # per-kind table grows family scaling (known TODO).
                "holdout": 45,
+               # serve-bench: pip-of-vllm + engine boot dominate; 45
+               # PRIOR per the awq lesson (generous, then calibrate).
+               "serve-bench": 45,
                "train": 60, "smoke": 10}
 
 # CALIBRATION-CONTAMINATION LAW, as code (cb059d: no-op-era merge medians
@@ -91,7 +94,7 @@ BILLED = ("pending", "provisioning", "running", "uploading")
 # job-class default, and must not be polluted by mini validations.
 OBS_FILE = Path(os.environ.get("QTRAIN_BUDGET_OBS",
                                str(ROOT / "state" / "budget_obs.json")))
-OBS_KINDS = ("merge", "onnx", "int8", "awq")
+OBS_KINDS = ("merge", "onnx", "int8", "awq", "serve-bench")
 
 
 def _obs():

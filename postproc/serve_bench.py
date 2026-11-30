@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""vLLM serve+bench of a quantized artifact — the PARTIAL-gate closer.
+
+Registry law (a12f10, 2026-11-29): the AWQ product EXISTING is not the
+ENGINE SERVING IT. This stage boots vLLM against the materialized
+artifact and answers three temperature-0 capability probes, so
+"quantized model decodes coherently through vLLM" becomes a measured
+row instead of a hypothesis.
+
+Contract mirrors quantize_awq.py: the from-run's artifacts.tar.gz
+materializes at --in, results land at --out, and the finalize gate
+demands serve_bench.json. vLLM lives at /tmp/vlibs (pip --target in
+the prelude, reached via PYTHONPATH on the CHILD ONLY): the 52e877
+class of failure is the resolver downgrading the trainer image's
+proven torch/transformers stack IN PLACE; a foreign prefix the venv
+never imports from cannot do that. Every dependency is resolved by
+pip's own closure for --target (no venv-module gamble: whether the
+axolotl venv can create a venv is an UNPROVEN image fact, and five
+deaths are on record for gambling on those).
+
+Exit discipline: 0 = engine loaded AND every probe returned HTTP 200
+(scores ride inside the json — a wrong ANSWER is a measurement, not a
+crash). Nonzero = boot died; the vllm log tail is echoed to stdout so
+the transport forensics ride the run.log like every other stage.
+"""
+import argparse
+import json
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+VENV_PREFIX = "/tmp/vlibs"
+
+# persona-neutral integrity probes: a quantized model that formats
+# JSON, obeys a verbatim-echo order, and adds two numbers is decoding
+# through its own weights, not mush. (Persona/tier gold belongs to the
+# nano0 bench suite; this stage answers only "does the engine serve it".)
+QUESTIONS = [
+    ("json", 'Reply with exactly this JSON and nothing else: {"ok": true}',
+     "json"),
+    ("echo", "Repeat exactly, with no other words: the quick brown fox",
+     "contains:the quick brown fox"),
+    ("math", "What is 17 + 25? Reply with just the number.", "contains:42"),
+]
+
+
+def score(check: str, text: str) -> bool:
+    if check == "json":
+        try:
+            return isinstance(json.loads(text.strip()), dict)
+        except Exception:
+            return False
+    if check.startswith("contains:"):
+        return check.split(":", 1)[1].lower() in text.lower()
+    if check == "none":
+        return True
+    return len(text.strip()) > 0
+
+
+def model_summary(model_dir: str) -> dict:
+    """Bytes-per-dtype from safetensors headers only (no tensor load):
+    documents WHAT the engine was pointed at, so a serve verdict can
+    never be quoted without the artifact it served."""
+    out = {"files": {}, "dtype_bytes": {}}
+    for f in sorted(os.listdir(model_dir)):
+        if not f.endswith(".safetensors"):
+            continue
+        try:
+            with open(os.path.join(model_dir, f), "rb") as fh:
+                n = struct.unpack("<Q", fh.read(8))[0]
+                hdr = json.loads(fh.read(n))
+        except Exception:
+            continue
+        tot = 0
+        esz = {"BF16": 2, "F16": 2, "F32": 4, "I64": 8, "I32": 4, "I16": 2,
+               "I8": 1, "U8": 1, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1}
+        for name, m in hdr.items():
+            if name == "__metadata__":
+                continue
+            b = esz.get(m["dtype"], 2)
+            for s in m["shape"]:
+                b *= s
+            tot += b
+            out["dtype_bytes"][m["dtype"]] = (out["dtype_bytes"]
+                                              .get(m["dtype"], 0) + b)
+        out["files"][f] = tot
+    return out
+
+
+def post(url: str, payload: dict, timeout: int = 120) -> dict:
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--in", dest="input", required=True,
+                    help="materialized quantized model dir")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--served", default="bench-model")
+    ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--max-len", type=int, default=4096)
+    ap.add_argument("--gpu-util", type=float, default=0.90)
+    ap.add_argument("--ready-timeout", type=int, default=1200,
+                    help="vLLM cold start incl. first-run compile")
+    args = ap.parse_args()
+
+    os.makedirs(args.out, exist_ok=True)
+    env = {**os.environ, "PYTHONPATH": VENV_PREFIX}
+    cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
+           "--model", args.input,
+           "--served-model-name", args.served,
+           "--port", str(args.port),
+           "--max-model-len", str(args.max_len),
+           "--gpu-memory-utilization", str(args.gpu_util),
+           "--enforce-eager"]
+    log_path = "/work/vllm.log"
+    result = {"cmd": cmd[2:], "model": args.input,
+              "summary": model_summary(args.input), "rows": []}
+
+    with open(log_path, "wb") as logf:
+        proc = subprocess.Popen(cmd, env=env, stdout=logf,
+                                stderr=subprocess.STDOUT)
+        base = f"http://127.0.0.1:{args.port}"
+        t0 = time.time()
+        loaded = False
+        try:
+            while time.time() - t0 < args.ready_timeout:
+                if proc.poll() is not None:
+                    break
+                try:
+                    models = post(f"{base}/v1/models", {}, 5)
+                    ids = [m.get("id") for m in models.get("data", [])]
+                    if args.served in ids:
+                        loaded = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(5)
+            result["boot_s"] = round(time.time() - t0, 1)
+            result["loaded"] = loaded
+
+            if loaded:
+                for qid, prompt, check in QUESTIONS:
+                    for rep in range(args.repeats):
+                        row = {"q": qid, "rep": rep, "ok": False,
+                               "latency_s": None, "answer": ""}
+                        t1 = time.time()
+                        try:
+                            r = post(f"{base}/v1/chat/completions", {
+                                "model": args.served,
+                                "messages": [{"role": "user",
+                                              "content": prompt}],
+                                "temperature": 0, "max_tokens": 48,
+                                "seed": 7})
+                            row["answer"] = (r["choices"][0]["message"]
+                                             ["content"][:400])
+                            row["ok"] = score(check, row["answer"])
+                        except (urllib.error.URLError, OSError,
+                                KeyError, IndexError) as e:
+                            row["error"] = str(e)[:160]
+                        row["latency_s"] = round(time.time() - t1, 2)
+                        result["rows"].append(row)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    if not result.get("loaded"):
+        # a12f10 law: the death line belongs at the FRONT of the story
+        try:
+            tail = open(log_path).read()[-4000:]
+        except OSError:
+            tail = "(no vllm.log)"
+        print(f"SERVE FAILED rc={proc.returncode} after "
+              f"{result.get('boot_s')}s — vllm log tail:\n{tail}",
+              flush=True)
+        with open(os.path.join(args.out, "serve_bench.json"), "w") as f:
+            result["verdict"] = "load_failed"
+            json.dump(result, f, indent=1)
+        return 1
+
+    passes = {}
+    for q in {r["q"] for r in result["rows"]}:
+        rs = [r for r in result["rows"] if r["q"] == q]
+        passes[q] = f"{sum(1 for r in rs if r['ok'])}/{len(rs)}"
+    result["pass_by_question"] = passes
+    transport_all_200 = all("error" not in r for r in result["rows"])
+    result["verdict"] = ("served" if transport_all_200
+                         else "served_with_transport_errors")
+    with open(os.path.join(args.out, "serve_bench.json"), "w") as f:
+        json.dump(result, f, indent=1)
+    print(json.dumps({"boot_s": result["boot_s"],
+                      "pass_by_question": passes,
+                      "verdict": result["verdict"]}), flush=True)
+    # the gate is the FILE (serve_bench.json); a scored-wrong answer is
+    # a finding to read, not a crash to retry. Only transport death is.
+    return 0 if transport_all_200 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
