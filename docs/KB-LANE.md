@@ -274,10 +274,13 @@ Gaps in dependency order; each names its first victim if skipped.
   carry the most P13 value (evidence quotes!) are exactly the filtered
   ones. An EACH-shaped cite-the-proof generator is the knowledge
   axis's next synthesis family.
-- **G11 — teacher-call cache (P32) is measurably money**: two revisions
-  of one document share `mdSha` (verified in `.info`), yet each burned
-  full LLM rounds; with Groq-class rate limits (F6) the cache key
-  already exists, only the lookup doesn't.
+- **G11 — CLOSED (rmcp e0ac32a, 2026-12-02)**: raw answers cached on the
+  PROMPT INPUTS (model|system|user|schema|params), not the ruleDigest —
+  frontmatter-only iterations re-gate for $0 (proven live: `cache=12/0`
+  on Volume Two after two digest rotations); a prompt edit misses by
+  construction, so stale answers cannot impersonate new rules. Receipts
+  carry honest `cache {hits, calls}`. F8 follow-through: learned dialects
+  persist per model (a8b4178) — the 1:1 200/400 console pairs end.
 
 ## 5. Work order
 
