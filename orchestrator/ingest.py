@@ -499,10 +499,14 @@ def canonical_ttl(shards: list[tuple[str, str]]) -> tuple[str, dict]:
                                                            o if o_kind == "iri" else "")):
             dropped += 1
             continue
-        if b and (s == b or s.startswith(b + "#gen") or s == b + "#"):
+        if b and (s == b or s.startswith(b + "#gen") or s == b + "#"
+                  or s.startswith(b + "#rule")):
             # fleet per-run SUMMARY block (ex:triples/ex:dropped keyed on
-            # the @base's #gen node): metadata, and its file name differs
-            # per revision — never enters the identity bytes
+            # the @base's #gen node) AND the #rule SoftwareAgent node
+            # (pack label): metadata keyed on rule text, not facts —
+            # never enters the identity bytes (measured 2026-12-01: one
+            # kb:rule label triple leaked into every canonical graph,
+            # ~14 quiz-the-rule rows in the first construction bundle)
             dropped_meta += 1
             continue
         sq, pq = qname(s), qname(p, _NS_VOCAB)

@@ -2541,7 +2541,13 @@ def cmd_bundle(args):
     # merges every jsonl under datasets/<domain>/, so preference rows
     # must never live beside the SFT envelopes (REGIMES R1; qtrain
     # submit --domain cognition-dpo + a pref_datasets recipe).
-    dpo = Path(args.dpo) if getattr(args, "dpo", None) else TMP / "dpo.jsonl"
+    # domain-scoped default (2026-12-01 construction bundle law): a
+    # shared tmp/dpo.jsonl silently merged 1,229 FOREIGN-domain fixture
+    # rows into construction AND construction-eval — a G7 violation that
+    # content markers, not filenames, had to catch. Explicit --dpo still
+    # overrides; legacy cognition keeps its dedicated file name.
+    dpo = Path(args.dpo) if getattr(args, "dpo", None) else \
+        TMP / (f"dpo-{domain}.jsonl" if domain != "cognition" else "dpo.jsonl")
     if dpo.is_file():
         pdest = DATA_ROOT / "datasets" / f"{domain}-dpo"
         pdest.mkdir(parents=True, exist_ok=True)
