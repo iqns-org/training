@@ -298,6 +298,7 @@ def test_graph_bridge_templates(synth, tree, tmp_path):
                               "--out", str(out)])
     assert code == 0 and stats["templates"] >= 4 and stats["skipped"] == 0
     assert stats["preflight_fail"] == []
+
     qa = json.loads((out / "nl-to-ir" / "site-register--qa.json").read_text())
     assert qa["system"] == "nl-to-ir"
     # answers are RECOMPUTED (P3): every expansion executes clean, and the
@@ -359,3 +360,42 @@ def test_manifest_bundle(synth, tree, tmp_path, monkeypatch):
     first = json.loads((dest / "diagnosis.jsonl").read_text().splitlines()[0])
     assert [m["role"] for m in first["messages"]] == \
         ["assistant", "user", "assistant"]
+
+
+def test_graph_bridge_multivalue_cardinality(synth, tree, tmp_path):
+    """Cardinality law (measured 2026-12-01, first REAL fleet graph —
+    KB-LANE demo): scalar ONE. families may only use (s,p) pairs with a
+    UNIQUE object; multi-valued pairs (one hazard → many controls) are
+    filtered, never emitted as gold the evaluator would refuse."""
+    scen, out, _tmp = tree
+    ttl = tmp_path / "multi.ttl"
+    ttl.write_text(
+        "@prefix my: <http://example.org/entity/> .\n"
+        "@prefix ai: <http://example.org/property/> .\n"
+        "my:h1 ai:controls my:c1 .\n"
+        "my:h1 ai:controls my:c2 .\n"      # multi-valued (s,p): not scalar-safe
+        "my:h2 ai:controls my:c3 .\n"
+    )
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["preflight_fail"] == []      # clean, not broken
+    qa = json.loads((out / "nl-to-ir" / "multi--qa.json").read_text())
+    pairs = {(e["subj"], e["pred"]) for e in qa["variants"]["domain"]}
+    assert ("my:h1", "ai:controls") not in pairs           # 2-row pair dropped
+    assert ("my:h2", "ai:controls") in pairs               # unique pair kept
+
+
+def test_graph_bridge_all_multivalue_refuses_cleanly(synth, tree, tmp_path):
+    scen, out, _tmp = tree
+    ttl = tmp_path / "allmulti.ttl"
+    ttl.write_text(
+        "@prefix my: <http://example.org/entity/> .\n"
+        "@prefix ai: <http://example.org/property/> .\n"
+        "my:h1 ai:controls my:c1 .\n"
+        "my:h1 ai:controls my:c2 .\n"
+    )
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0
+    assert stats["templates"] == 0
+    assert stats["preflight_fail"] == []    # skipped, not failed

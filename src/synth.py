@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1018,8 +1019,24 @@ def cmd_graph(args):
         stats["facts"] += len(facts)
         ctx = ttl_context(prefix_lines, facts)
         stem = slug(f.stem)
+        # Cardinality discipline (measured 2026-12-01, first REAL fleet
+        # graph through this bridge — KB-LANE demo): the fixture
+        # evaluator's ONE. law asserts exactly one row, but extracted
+        # graphs are legitimately MULTI-VALUED (one hazard → many
+        # controls, one entity → many evidence quotes). Scalar families
+        # (qa/hops/hops3/cfkg/abstain) may only use (s,p) pairs with a
+        # unique object in the closed world; multi-valued rows stay out
+        # (their home is the EACH-shaped cite-the-proof family, REGIMES
+        # backlog). Toy fixtures could not teach us this; real data did.
+        sp_count = Counter((s, p) for s, p, _o, _n in facts)
+
+        def scalar(s, p):
+            return sp_count[(s, p)] == 1
+
         entries = []
         for s, p, o, native in facts[:args.max_facts]:
+            if sp_count[(s, p)] > 1:
+                continue
             entries.append({
                 "subj": s, "pred": p, "obj": o if native is None else native,
                 "slabel": label(s), "plabel": label(p),
@@ -1051,8 +1068,10 @@ def cmd_graph(args):
         for s, p1, m, _n1 in facts:
             if _n1 is not None or m not in by_subj or m == s:
                 continue
+            if not scalar(s, p1):
+                continue
             for p2, o, native2 in by_subj[m]:
-                if o != m and len(hops) < args.max_facts:
+                if o != m and scalar(m, p2) and len(hops) < args.max_facts:
                     hops.append({"subj": s, "p1": p1, "mid": m, "p2": p2,
                                  "obj": o if native2 is None else native2,
                                  "slabel": label(s),
@@ -1086,11 +1105,16 @@ def cmd_graph(args):
         for s, p1, m, _n1 in facts:
             if _n1 is not None or m not in by_subj or m == s:
                 continue
+            if not scalar(s, p1):
+                continue
             for p2, n, native2 in by_subj[m]:
                 if native2 is not None or n == m or n == s or n not in by_subj:
                     continue
+                if not scalar(m, p2):
+                    continue
                 for p3, o, native3 in by_subj[n]:
                     if (o != n and o != m and o != s
+                            and scalar(n, p3)
                             and len(hops3) < args.max_facts):
                         hops3.append({
                             "subj": s, "p1": p1, "mid": m, "p2": p2,
@@ -1129,11 +1153,20 @@ def cmd_graph(args):
         # construction facts CHANGE). Alt values preserve the literal type
         # so the fixture's typed assert comparison holds.
         qnames = sorted({o for _s, _p, o, native in facts if native is None})
+        first_pfx = "my"
+        for _l in prefix_lines:                    # e.g. "PREFIX kb: <urn:...>."
+            _m = re.match(r"PREFIX (\S+):", _l)
+            if _m:
+                first_pfx = _m.group(1)
+                break
         cf_entries = []
         for i, (s, p, o_ir, native) in enumerate(facts[:args.max_facts]):
+            if not scalar(s, p):
+                continue
             if native is None:                       # qname object
                 pool = [q for q in qnames if q != o_ir]
-                alt = alt_ir = pool[i % len(pool)] if pool else f"my:cf{i}"
+                alt = alt_ir = pool[i % len(pool)] if pool \
+                    else f"{first_pfx}:cf{i}"
             elif isinstance(native, bool):
                 alt = not native
                 alt_ir = "true" if alt else "false"
@@ -1176,6 +1209,8 @@ def cmd_graph(args):
         # abstain: remove each fact, the lookup must stop being derivable
         ab_entries = []
         for i, (s, p, o, native) in enumerate(facts[:args.max_facts]):
+            if not scalar(s, p):
+                continue        # multi-valued: removal leaves rows, not a gap
             reduced = ttl_context(prefix_lines,
                                   [t for k, t in enumerate(facts) if k != i])
             ab_entries.append({"ctx": reduced, "subj": s, "pred": p,
