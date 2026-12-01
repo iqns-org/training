@@ -161,6 +161,41 @@ the first 63-doc demo round, 110 verified templates out):**
 for `health` / direct `hook` / `re_extract`). All secrets env-only, the
 config-seam law holds.
 
+### 3b. Fleet wiring (production, landed 2026-12-01)
+
+| piece | where | truth |
+|---|---|---|
+| rule packs | `mcps/mcp-extract/config/extractors/` → ConfigMap `mcp-extract-rules` (`infra/deploy/app/mcps/update-rules.sh`, or `tar \| ssh kubectl create --from-file`) | 9 rules live-verified on the pod (`/rules` digests after `POST :3017/reload`); the CM mount shadows the image copy — re-apply after ANY rule edit |
+| vocab registry | ConfigMap `mcp-extract-ontologies` (`dice.json`) | the boot law bites FOR REAL: `isMemberPartOf` is `toc-guess` in the registry snapshot → `ims.structure` was REFUSED until swapped for `hasMemberPart`. Vocabulary drift is caught, not absorbed |
+| lane identity | `mcp-files` auth table: principal `kb-trainer` (admin) | digest in git (`mcps/mcp-files/config/auth_tokens.json`), plaintext only in SOPS `secrets/mcp-trainer.enc.yaml` → secret `mcp-trainer-env`. Additive hot-rotation via the table's mtime poll — no re-provisioning, no restart |
+| trainer envs | `mcp-trainer.yaml`: `FILES_DAV=http://127.0.0.1:3016/dav`, `EXTRACT_URL=http://127.0.0.1:3017`, `S3_ENDPOINT=http://127.0.0.1:30900`, `S3_BUCKET=quadra-ml`, `FILES_TOKEN`/`S3_*` via secretKeyRef | hostNetwork pod = node loopback, the SAME faces the extract sidecar uses. Graphs land at `graphs/<domain>/<sha16>.ttl` in the real kernel bucket |
+| sidecar budget | `rmcp-files.yaml`: `EXTRACT_LLM_MAX_CALLS_DAY` 300→900, new `EXTRACT_LLM_MAX_TOKENS=12000` | round-2 lessons F6/F7 as fleet config, not folklore |
+| trigger | rmcp-files notify hub (`match: [vault]` → `:3017`) | a plain DAV PUT IS the production ingest; `--hook` remains a dev-box affordance (invariant 5) |
+
+**Image-train note (the honest boundary):** the deployed mcp-trainer
+image (m-v0.5.1, training@7234920) PREDATES `ingest_*/graphs_*` — the
+tools landed in main only at 5517297. The live pod also carries
+kubectl-patch drift (env-less, pre-selector), and the rollout toward
+the env-staged spec stalled on a hostPort-claim race during a network-
+flake window (trainer restored by undo; envs stay staged). Convergence
+is ONE deliberate m-v0.5.2 train: tag → CI digest → pin + selector/
+drift fix → apply, while the node has stable egress.
+
+**Until then the lane is production-real from the workstation over a
+node tunnel** — same vault, same sidecar, same S3, same rules; only the
+tool-host sits workstation-side:
+
+```bash
+ssh -f -N -L 13016:127.0.0.1:3016 -L 13090:127.0.0.1:30900 me@pi00.lan
+FILES_DAV=http://127.0.0.1:13016/dav S3_ENDPOINT=http://127.0.0.1:13090 \
+  bin/ingest pull vault/corpus/whs/Model-WHS-Regulations-2025.pdf --domain construction
+```
+
+**DNS-alias law (this workstation):** mDNS is dead; `pi00.lan` resolves
+ONLY through the ssh-config alias (git yes, bare curl no — tunnel or
+ssh-exec). corpora's git remote still names `pi00.local` (mDNS-era):
+`git remote set-url origin ssh://git@pi00.lan:30022/quadra/corpora.git`.
+
 ## 4. What is NOT wired yet (the honest gap register)
 
 Gaps in dependency order; each names its first victim if skipped.
