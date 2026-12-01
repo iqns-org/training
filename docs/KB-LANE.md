@@ -1,0 +1,273 @@
+# quadra — KB lane: corpus → semantic knowledge base → training substrate
+
+Status: **DRAFT v1** (2026-12-01). Companions: `FRAMEWORK.md` (the loop;
+§6 marks `ingest.*`/`graphs.query` planned — this doc is their law and
+§3 is their code), `infra/RAG.md` (the retrieval contract, fleet-side),
+`rmcp/crates/rmcp-extract/SPEC.md` (the funnel), `corpora/SPEC.md` §3
+(the construction shelves this exists to fill).
+
+## 0. The one idea, applied
+
+FRAMEWORK §0: a model proposes, a deterministic oracle disposes. The
+document funnel is that idea with the LLM as proposer and the SHACL/ASK
+funnel as disposer — so the KB lane is NOT a new system. It is the
+corpus kernel (FRAMEWORK §2) extended one artifact class upstream:
+
+```
+source@h ──► md@h ──► ttl@h ──► scenario@h ──► dataset@h ──► run@id ──► model@digest
+ (vault)   (twin.md)  (sem.*)   (synth graph)  (expand)     (qtrain)
+```
+
+Every arrow is content-addressed and oracle-gated. Nothing below may
+weaken that: a row whose ttl@h lineage can't be walked is untrainable
+(L2), and a ttl@h produced by an old rule/vocab digest is invalid
+downstream (L3 — the registry bytes are already hashed into the rule
+digest, so this is mechanical, not aspirational).
+
+## 1. Three faces of one funnel — do not conflate them
+
+The same extraction feeds three consumers with DIFFERENT truth claims.
+Conflating them is how a KB rots:
+
+| Face | Where | What lands | Question it answers |
+|---|---|---|---|
+| **audit** | `vault.meta/<src>.{md,ttl,info}` + `.sem.<rule>.ttl` | PROV-O work graph, evidence-gated assertions, the `.info` envelope | *what happened to this file, and what does it verifiably say* |
+| **search** | iq graph via `feed.rs → $:librarian.ingest` | markdown TEXT → chunks + minilm embeddings (`(model, recipe, source-hash)` per chunk) | *what is the corpus saying right now* (RAG) |
+| **kernel** | S3 `quadra-ml/graphs/<domain>/<sha16>.ttl` → `ttl@h` | merged, canonicalized, verified SEMANTIC facts only | *what the model trained on* |
+
+Decisions this doc makes, normatively:
+
+- **D1 — the training substrate is `ttl@h` in the kernel, not the IQ
+  graph and not the vault twins.** The twins are the audit trail, the IQ
+  graph is the serve-time memory; only `ttl@h` carries the L2/L3 digest
+  contract the ledger already verifies. (L1: S3, not git; no LFS.)
+- **D2 — the provenance `.ttl` never merges into `ttl@h`.** The PROV-O
+  work graph describes the extraction; the WORLD block in a scenario
+  must contain only domain facts. `include_prov` is a debug flag, not a
+  training option.
+- **D3 — the search face is prose, not RDF, TODAY.** `feed.rs` ships the
+  markdown twin to the librarian door; the verified `*.sem.*.ttl` legs
+  do NOT flow into iq. Until a sem→iq leg exists (§5 gap G5), "the KB"
+  means two things at once and must be named explicitly in any sentence.
+
+## 2. Weights vs. ledger — the lane decision
+
+The reframe that governs every corpus-assembly call downstream: **a LoRA
+over a huge corpus learns the SHAPE of the domain, not its facts — and
+baking facts into weights is irreversible.** Three proofs from our own
+history:
+
+1. r3 LANED bytes: 97.7% assistant-turn coverage of the persona name,
+   and greedy `who are you` still answered "I am Qwen" at token one —
+   2.8% first-person openers cannot outvote the pretraining prior
+   (corpora SPEC §10). The fact slot behaves the same way as the
+   identity slot: an 0.8B adapter over 10k pages of HSE law mostly buys
+   HSE-shaped prose plus confident boundary hallucination.
+2. mcp-facts gives the ledger `retract`/`asOf`/`explain` (P18). A merged
+   adapter gives weights NO equivalent: a retracted wrong fact survives
+   every merge, quantization, and deploy as a copy that walks through
+   every policy at `stage`.
+3. The honesty loop (cite + decline + cleanup, run green twice — mcps
+   STATUS 2026-12-01) proves cite-and-refuse are TRAINABLE SKILLS that
+   generalize. They generalize from rows whose oracle recomputes the
+   answer from the graph (P4/P6/P12/P13) — not from memorized triples.
+
+**Laws:**
+
+- L4 — **Skills in weights, facts in the ledger.** Knowledge-axis rows
+  default to KB-USE patterns (P4 round-trip, P6 hops, P12 abstain, P13
+  cite, P19 conflict). Distilling facts INTO weights is permitted only
+  for small, closed, release-tagged cores (site registers, control
+  families, a unit-cost table) — size is what keeps the copy honest:
+  you can retrain a register, you cannot audit a corpus.
+- L5 — **Classification gates the drop.** `ingest.put` carries a
+  `flow: kb|rag|weights|forbidden` classification at PUT time (recorded
+  in the vault path convention + the kernel index). Only `weights`-flow
+  sources may reach `dataset.build`. The corpora repo's "never mirror
+  publicly" law extends: a merged adapter INHERITS the classification
+  of its sources, because merge is a copy, not a link. Restricted by
+  licence (AS/NZ standards, client IMS) = `kb` or `forbidden`, never
+  `weights`.
+- L6 — **`$`-grids vary phrasing, never the fact payload.** The r2/r3
+  combinatorial-variety lesson (data-audit) applied upward: a knowledge
+  row's facts are ground truth (oracle-recomputable from ttl@h); a
+  grid-expanded *answer* is fabricated coverage.
+
+## 3. The wiring (shipped 2026-12-01)
+
+Code: `orchestrator/ingest.py`, CLI `bin/ingest`, MCP tools on
+`mcp_trainer` (`ingest_put`, `ingest_status`, `ingest_pull`,
+`graphs_query`, `graphs_list`). Tools mirror the CLI (FRAMEWORK §6 law).
+Stdlib + httpx, DAV + sidecar clients, no new deps.
+
+**Contracts pinned from the Rust fleet (not assumed):**
+
+| Fact | Source |
+|---|---|
+| source `vault/<rel>` → twin base `vault.meta/<rel>`, artifacts `.md/.ttl/.info`, sem `*.sem.<rule>.ttl` | rmcp-extract README §Layout; `pipeline.rs` `derive_meta_path` |
+| DAV auth: Basic, **username slot ignored**, password = token, server digests sha256 | `rmcp-files/webdav.rs::authenticate` |
+| extract sidecar binds **127.0.0.1 only** (invariant 5) → `EXTRACT_URL` calls work same-node only; the notify hub (files→extract, match `vault`) is what makes a plain PUT self-driving | `rmcp-extract/server.rs::serve`, rmcp-files README §Notify sinks |
+| `/re-extract {paths:[…]}`, `/hooks/vault {event,path}` | `server.rs` routes |
+| `.info.sem` = rule → `{artifact:{path}, …}`; the `.info` IS the sem index (malformed info loses only its index) | `pipeline.rs::delete_lane/old_sem` |
+| staleness is one compare: `info.sourceEtag` vs `files.stat/head(source)` now | rmcp-extract README |
+| kernel lane: `graphs/<domain>/<sha16>.ttl` in bucket `quadra-ml`, header-signed via `storage` | FRAMEWORK L1; `orchestrator/storage.py` |
+
+**Flow:**
+
+```
+bin/ingest put construction pump.pdf        # DAV PUT → vault/construction/pump.pdf
+  └─ hub notify (auto) ──► rmcp-extract ──► vault.meta/…{md,ttl,info,sem.*}
+bin/ingest status vault/construction/pump.pdf   # reads .info: state ok|stale|pending,
+                                            # per-rule verdicts (ok/failed/skipped)
+bin/ingest pull vault/construction/pump.pdf     # sem ttls (status ok only) →
+  canonicalize (merge prefixes, dedupe facts, sort) → sha256 → ttl@h → S3
+  + one line in state/graphs.jsonl (the kernel index — runs/index.jsonl pattern)
+bin/ingest query construction@<sha16> --ask "my:site1 ai:hasStatus ?s"
+  # BGP ASK over ttl@h via the SAME parse_ttl the synth engine uses —
+  # the matcher here is a SUBSET (triple patterns, ?vars, literals),
+  # honest about it: SPARQL-grade checking stays in the funnel/SHACL side.
+```
+
+**Identity law (extends corpora §8):** `ttl@h` is
+`<domain>@sha16(canonical bytes)`. Canonicalization is part of the
+identity: shards merge in sorted order, duplicate triples collapse, so
+the same facts extracted in different orders or by overlapping rules
+mint the SAME hash — content-addressed, re-pull is a no-op (`created:
+false`), and `pull` twice ≠ a different dataset. Zero-fact graphs REFUSE
+to materialize: empty is a gap report, not an artifact.
+
+**Fleet-reader laws (measured live 2026-12-01, KB-ACCEPT §F1–F4 —
+the first 63-doc demo round, 110 verified templates out):**
+
+1. The sem twins are REAL turtle (`@base`, `;/,`-lists, full-IRI
+   predicates, `^^<iri>` typed literals). ingest owns a fleet reader;
+   synth's `parse_ttl` stays the fixture oracle (L3: the lane adapts
+   to the oracle, never the reverse).
+2. Canonical bytes are DEPLOYMENT-FREE: `@base`-derived entity IRIs and
+   the per-install `ex:` vocab face fold to `urn:kb:` namespaces, and
+   the fleet's `<#gen-…>` summary block (its subject embeds the FILE
+   NAME) is dropped — else two revisions of identical knowledge mint
+   different `ttl@h`.
+3. Every emitted qname MUST be declared in the @prefix block —
+   `E1_UNDECLARED_PREFIX` is a hard checker law, not a warning.
+4. Canonical output is read by synth's `parse_ttl`: in-literal `,`/`;`
+   lines are SKIPPED (fixture-subset law). Domain-relation lines never
+   carry punctuation; metadata lines (~11% measured) do. The cite-
+   the-proof family (G10) must read evidence, not the fixture parser.
+
+**Env:** `FILES_DAV` (default `http://pi00.lan:3016/dav`),
+`FILES_TOKEN` (a files ADMIN token — same token class EXTRACT_TOKEN is),
+`KB_STORE` (default `vault`), `EXTRACT_URL` (optional, same-node only,
+for `health` / direct `hook` / `re_extract`). All secrets env-only, the
+config-seam law holds.
+
+## 4. What is NOT wired yet (the honest gap register)
+
+Gaps in dependency order; each names its first victim if skipped.
+
+- **G1 — entity resolution (P20).** The funnel is explicitly per-document
+  (mcp-extract SPEC §1 out-of-scope). Without cross-document `sameAs`,
+  the "KB" is N per-doc fact dumps: `vault/specs/pump.pdf` and
+  `hse/swms-042.md` yield two nodes for one pump. **First victim: P4/P6
+  multi-hop rows** — hop-ladders over unresolved graphs teach wrong
+  chains with confident golds. The resolution pass itself is oracle-able
+  (transitive-closure check + golden pairs), so it belongs in the kernel,
+  between pull and `ttl@h`, as its own artifact (`res@h`, rule-style
+  digest). Ship it before the corpus is big enough to make the retrofit
+  expensive.
+- **G2 — rule economy.** Rule authoring is the bottleneck, not
+  extraction: 3 rules exist (hazards.swms, org.ims, project.sow), a
+  huge corpus needs a dozen+ packs (legal.fwc, specs, xlsx). No
+  **rule-yield metric** exists today — funnel rejects are visible, but
+  "rule matched 40/2000 docs" is invisible. `coverage.py` is lexical and
+  persona-scoped (corpora §5 admits both). **First victim: silent
+  knowledge holes** — construction shelves fill unevenly and the bench
+  asks questions the corpus never backs, the r2 failure shape again.
+  Mechanize: per-rule (docs-matched, triples-emitted, funnel-reject-rate,
+  tokens-spent) into `/healthz` + `graphs_list` rollups.
+- **G3 — xlsx engine** (FRAMEWORK §3 "[NEW]"): structured tables are the
+  cheapest ttl@h per dollar in the whole plan — cmd-driver, no LLM.
+  Registers, plant lists, takeoffs. **First victim if skipped: the LLM
+  budget burns on prose while the easy knowledge sits unpulled.**
+- **G4 — two-lane agreement (P36).** Specs carry drawings and tables;
+  text-lane vs vision-lane extractions of the same fact should agree
+  (mcp-vision exists). No gate today. **First victim: gold contradictions
+  already inside the "verified" tier** — SHACL passes both readings.
+- **G5 — sem→iq leg.** D3 above: the SEARCH face is prose-only.
+  The graph answers (`?s ?p ?o ?score` rows, citations-by-construction,
+  RAG.md) deserve the verified RDF, not just its source text. Mechanical:
+  idempotence is already byte-identity at the door.
+- **G6 — validator strictness flip (RMCP_SPEC R3).** The Rust funnel
+  hand-rolls the SHACL/ASK subset for TS byte-parity; oxirs-shacl full
+  SHACL "changes verdicts" (R3, flagged). Verdict changes = L3 invalidation
+  of every downstream ttl@h. The shadow-mode diff (SPEC Phase-2 exit)
+  is the gate; the funnel digest must ride `manifest.json` lineage like
+  any oracle (L3). **First victim: silent corpus re-validations nobody
+  asked for** — or worse, nobody noticed.
+- **G7 — contamination by GRAPH (P30).** Held-out eval must split by
+  domain × graph, not row: rows minted from one ttl@h share golds, so a
+  row-level holdout leaks ~100% (the holdout-law v2 lesson, template
+  hashing, 13am). Bucket by ttl@h; a graph is train or eval, forever.
+- **G8 — rows-per-dollar (P33).** No cost signal per pattern×domain×
+  teacher yet; `maxCallsPerDay` is per-rule. **First victim: the outer
+  loop optimizes the wrong axis** and mines trivia from cheap rules.
+- **G9 — knowledge-slot vs skill-slot eval.** One bench conflating
+  "recall the fact from weights" (expect low, L4) with "given the graph,
+  derive/cite/refuse" (expect high, the actual product) will fool us the
+  way r3's NLL win fooled us on the identity slot. Bench split first,
+  before the construction lane gets numbers.
+
+- **G10 — multi-valued golds have no scalar home** (found by the live
+  round, KB-ACCEPT F5): real extracted graphs are multi-valued by
+  nature (one hazard → N controls/evidence) and the fixture evaluator's
+  `ONE.` asserts one row. Scalar families now restrict to unique
+  `(s,p)` pairs (pinned by 2 regression tests) — but the rows that
+  carry the most P13 value (evidence quotes!) are exactly the filtered
+  ones. An EACH-shaped cite-the-proof generator is the knowledge
+  axis's next synthesis family.
+- **G11 — teacher-call cache (P32) is measurably money**: two revisions
+  of one document share `mdSha` (verified in `.info`), yet each burned
+  full LLM rounds; with Groq-class rate limits (F6) the cache key
+  already exists, only the lookup doesn't.
+
+## 5. Work order
+
+0. **Live acceptance — DONE 2026-12-01** (KB-ACCEPT-2026-12-01.md):
+   63 real PDFs → 30 `ttl@h` → 110 oracle-verified templates; fleet-
+   reader laws §3; gaps G2/G8 quantified, G10/G11 added.
+
+1. **This cut (done):** wiring (§3) — put/status/pull/query/list, kernel
+   index, identity law. Verify against the LIVE funnel: one real PDF in,
+   one `ttl@h` out, receipts walkable (`qtrain verify`-style, end to end).
+2. **Round 1 (data):** construction rule-pack round — xlsx engine (G3),
+   legal.fwc pack, `hse/ ims/ law/au` shelves filled from real ttl@h,
+   rule-yield reporting (G2). The funnel's first real customer.
+3. **Round 2 (integrity):** entity resolution pass (G1) + two-lane
+   agreement gate (G4) + graph-bucketed holdout (G7) + the L5
+   classification gate enforced in `dataset.build` (not just documented).
+4. **Round 3 (loop):** `loop.plan/step` over the knowledge axis, cost
+   signal (G8), sem→iq (G5), eval split (G9). THEN the recursion — the
+   ratchet needs oracles that exist, not a scheduler.
+
+Human gates unchanged (FRAMEWORK §5): money (budget.py), taste (rule/vocab
+packs via git — a rule is code-shaped truth), release (`domain-YYYY.NN`
+tags — still zero tags cut; the first ttl@h-fed run must cut one).
+
+## 6. Verify (agent checklist before trusting a ttl@h)
+
+```bash
+bin/ingest health && bin/ingest status vault/<src>     # funnel claimed it
+bin/ingest pull  vault/<src> --domain construction     # canonical, refuses empty
+bin/ingest query construction@<sha16> --ask "?s a my:Equipment"
+python3 - <<'EOF'                                      # lineage walks (L2)
+import json
+for line in open("state/graphs.jsonl"):
+    g = json.loads(line)
+    assert g["ttl_h"].split("@")[1] and g["triples"] > 0, g
+EOF
+```
+
+Never: hand-edit `state/graphs.jsonl` (index, regenerable from S3);
+train from `vault.meta` twins directly (bypasses canonicalization — the
+identity law is the point); merge a `kb|rag`-classified source into a
+weights corpus (L5).
