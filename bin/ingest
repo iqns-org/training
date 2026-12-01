@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""ingest — KB lane CLI (KB-LANE.md §3). Wraps orchestrator/ingest.py;
+the MCP tools (ingest_put/.../graphs_query) mirror it 1:1, same law as
+qtrain ↔ mcp-trainer."""
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+venv = ROOT / ".venv"
+# Re-exec into the venv ONLY if we're not already running under it. The
+# reliable signal is sys.prefix, NOT realpath(sys.executable): this venv's
+# python is a symlink to /usr/bin/python3, so realpath matches even for the
+# system interpreter and would wrongly skip (httpx then missing).
+if (venv / "pyvenv.cfg").is_file() and Path(sys.prefix) != venv:
+    os.execv(str(venv / "bin" / "python"),
+             [str(venv / "bin" / "python"), str(Path(__file__).resolve())]
+             + sys.argv[1:])
+
+sys.path.insert(0, str(ROOT))
+from orchestrator import ingest  # noqa: E402
+
+raise SystemExit(ingest.main(sys.argv[1:]))

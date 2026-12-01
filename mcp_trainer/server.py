@@ -40,7 +40,12 @@ mcp = FastMCP(
         "runs/index.jsonl (list_runs reads that index — the UI-facing "
         "table). bench_models scores any OpenAI-compatible endpoint. "
         "terminate_pod / reap_pods / janitor_pass manage capacity; "
-        "budget_report watches spend. READ trainer://laws BEFORE your "
+        "budget_report watches spend. KB lane (docs/KB-LANE.md): "
+        "ingest_put drops documents into the vault (the PUT itself "
+        "triggers rmcp-extract), ingest_status reads funnel truth per "
+        "source, ingest_pull merges verified sem TTLs into canonical "
+        "ttl@h in the kernel, graphs_query ASKs a graph — feed "
+        "synth_graph for P4/P6/P12 rows. READ trainer://laws BEFORE your "
         "first submit — it is the fleet's operational law with run-id "
         "citations (money caps, deadman, holdout, Qwen3.5 traps, pair "
         "mode, scrub discipline)."),
@@ -1210,6 +1215,85 @@ def synth_contrasts(domain: str = "queer", behaviors: str | None = None,
     if behaviors:
         argv += ["--behaviors", behaviors]
     return _synth_run(argv)
+
+
+# --------------------------------------------------------- KB lane (KB-LANE.md)
+
+
+@mcp.tool
+def ingest_put(domain: str, path: str, name: str | None = None,
+               hook: bool = False, flow: str = "unset") -> dict:
+    """KB-LANE §3: drop a source document (pdf/docx/xlsx/md) into the
+    vault under <store>/<domain>/. The DAV PUT IS the trigger — rmcp-files
+    notifies the extract sidecar (hub match: [vault]); docling → markdown
+    twin → rule-gated sem TTLs. hook=True adds a direct POST /hooks/vault
+    (same-node only: the sidecar binds 127.0.0.1, invariant 5). Returns
+    the receipt (source path + sha256) — poll ingest_status for truth.
+    flow sets the KB-LANE L5 classification (kb|rag|weights|forbidden)
+    ON THE RECEIPT, at drop time: a merged adapter cannot retract, so
+    only weights-flow sources may later reach a training dataset."""
+    from orchestrator import ingest
+    try:
+        return ingest.put_file(path, domain, name=name, hook=hook, flow=flow)
+    except ingest.IngestError as e:
+        return {"error": str(e)}
+
+
+@mcp.tool
+def ingest_status(source: str) -> dict:
+    """Funnel truth for one vault source via its `.info` twin: state
+    pending|stale|ok, extractor, artifact presence, and PER-RULE verdicts
+    (ok/failed/skipped + detail). Staleness is ONE compare: info.sourceEtag
+    vs files.head(source) now. Never silent: envelope-only extractions are
+    visible, missing rules are reported — pull refuses to mint from holes."""
+    from orchestrator import ingest
+    try:
+        return ingest.status(source)
+    except ingest.IngestError as e:
+        return {"error": str(e)}
+
+
+@mcp.tool
+def ingest_pull(source: str, domain: str = "construction",
+                include_prov: bool = False) -> dict:
+    """The funnel→kernel bridge (FRAMEWORK §6 graphs.query dependency):
+    merge this source's OK `*.sem.<rule>.ttl` siblings, canonicalize
+    (sorted merge, dedup facts — order-independent BY CONSTRUCTION),
+    hash → ttl@h (domain@sha16) → S3 graphs/<domain>/<sha16>.ttl +
+    index line (state/graphs.jsonl). Zero-fact graphs REFUSE. Idempotent:
+    same bytes → same hash → created=false. Hand off to synth_graph
+    (P4/P6/P12) — the same graph teaches facts AND reasoning. KB-LANE D2:
+    provenance twin excluded by default (facts in WORLD, not metadata)."""
+    from orchestrator import ingest
+    try:
+        return ingest.pull(source, domain, include_prov=include_prov)
+    except ingest.IngestError as e:
+        return {"error": str(e)}
+
+
+@mcp.tool
+def graphs_query(ttl_h: str, ask: list[str]) -> dict:
+    """BGP ASK over a kernel graph: each pattern is "s p o" with ?vars,
+    qnames, literals, or `a`. Closed-world — answer False is the P12
+    abstain shape, and that honesty is WHY the matcher is a declared
+    subset: full-graph power lives in the funnel's SHACL/ASK gates, this
+    is lineage spot-checking. Reuses synth's parse_ttl (oracles reused,
+    never reimplemented)."""
+    from orchestrator import ingest
+    try:
+        return ingest.query(ttl_h, ask)
+    except (ingest.IngestError, OSError) as e:
+        return {"error": str(e)}
+
+
+@mcp.tool
+def graphs_list(domain: str | None = None) -> dict:
+    """Kernel index rollup: newest row per ttl@h (source lineage, rule
+    verdicts, triple/skip/collision counts). The index is regenerable
+    from S3; the bytes are the truth. gap-report surface for KB-LANE G2
+    (rule yield) until that ships into the sidecar's /healthz."""
+    from orchestrator import ingest
+    return {"graphs": ingest.list_graphs(domain)}
 
 
 # ------------------------------------------------------------------ serve
