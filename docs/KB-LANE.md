@@ -172,6 +172,18 @@ config-seam law holds.
 | sidecar budget | `rmcp-files.yaml`: `EXTRACT_LLM_MAX_CALLS_DAY` 300→900, new `EXTRACT_LLM_MAX_TOKENS=12000` | round-2 lessons F6/F7 as fleet config, not folklore |
 | trigger | rmcp-files notify hub (`match: [vault]` → `:3017`) | a plain DAV PUT IS the production ingest; `--hook` remains a dev-box affordance (invariant 5) |
 
+**Model law (KB lane, 2026-12-01):** `openai/gpt-oss-120b` on Groq
+serverless, pinned identically in `rmcp-files.yaml` + rig recipe.
+Fallback `qwen/qwen3.6-27b` is BANNED for this lane: 8x the token price
+($1.2/$4.8 per M vs $0.15/$0.6 — ai-router config carries the oss
+price), worse canonical-envelope compliance, and its 429 storm produced
+the F6 retry cascade (billed). Every `budget=900/day` math in this doc
+assumes oss pricing; re-derive it before any model change. (Future
+option, not yet taken: route the sidecar through `ai-router` instead of
+direct Groq — the router already carries per-principal/day egress
+budgets + ledger; direct-key wiring keeps lane accounting ambiguous,
+e.g. rig traffic landing on the `iqns-translator` key.)
+
 **Image-train note (the honest boundary):** the deployed mcp-trainer
 image (m-v0.5.1, training@7234920) PREDATES `ingest_*/graphs_*` — the
 tools landed in main only at 5517297. The env-staged apply DID NOT
