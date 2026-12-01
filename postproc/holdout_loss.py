@@ -244,6 +244,8 @@ def score(mdl):
     tokens). Guards identical for BOTH pair halves — the number and its
     reference must be produced by the same code path."""
     total_nll, total_tok, scored, skipped = 0.0, 0, 0, 0
+    per_row: dict = {}          # row id -> nll; ids are content hashes
+    # so the persona pass and the base pass pair WITHOUT trusting order
     with torch.no_grad():
         for r in rows:
             msgs = r.get("messages") or []
@@ -285,6 +287,10 @@ def score(mdl):
                 dev = next(mdl.parameters()).device
                 out = mdl(ids.to(dev), labels=labels.to(dev))
                 nt = int((labels != -100).sum())
+                per_row[hashlib.sha256(json.dumps(
+                    msgs, sort_keys=True,
+                    ensure_ascii=False).encode()).hexdigest()[:12]] = \
+                    round(float(out.loss), 5)
                 total_nll += float(out.loss) * nt
                 total_tok += nt
                 scored += 1
@@ -293,10 +299,10 @@ def score(mdl):
                 continue
     if scored == 0:
         raise SystemExit(f"zero rows scored ({skipped} skipped) — no metric")
-    return total_nll / max(total_tok, 1), scored, skipped, total_tok
+    return total_nll / max(total_tok, 1), scored, skipped, total_tok, per_row
 
 
-loss, scored, skipped, tok_n = score(model)
+loss, scored, skipped, tok_n, per_row = score(model)
 rep = {"holdout_loss": round(loss, 4), "rows_scored": scored,
        "rows_skipped": skipped, "rows_total": len(rows),
        "tokens_scored": tok_n, "adapter": shape,
@@ -317,11 +323,16 @@ if a.score_base:
     base.eval()
     if torch.cuda.is_available():
         base = base.to("cuda")
-    bloss, bsc, bsk, btok = score(base)
+    bloss, bsc, bsk, btok, bpr = score(base)
     rep["base_loss"] = round(bloss, 4)
     rep["base_rows_scored"] = bsc
     rep["base_tokens_scored"] = btok
+    rep["base_row_nll"] = bpr
 
 Path(a.out).mkdir(parents=True, exist_ok=True)
+rep["row_nll"] = per_row          # full dump rides the GATED ARTIFACT
 (Path(a.out) / "holdout.json").write_text(json.dumps(rep, indent=1))
-print(rep, flush=True)          # scraped into manifest.training.summary
+# compact line for the manifest scrape: the dumps stay out of the
+# books (they belong to the artifact), everything else rides both
+print({k: v for k, v in rep.items()
+       if not str(k).endswith("row_nll")}, flush=True)

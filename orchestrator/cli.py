@@ -305,6 +305,39 @@ def cmd_budget(args):
     _print(out)
 
 
+def cmd_trend(args):
+    from . import quality
+    res = quality.trend_report(args.domain, limit=args.limit)
+    if args.json:
+        _print(res)
+        return
+    if not res["groups"]:
+        print(f"no holdout artifacts yet for domain {args.domain!r}")
+        return
+    for g in res["groups"]:
+        print(f"== split {g['split_sha']}  (law {g['law']}) ==")
+        for r in g["rows"]:
+            c = r.get("curve") or {}
+            cs = ((f" curve[min {c['min']} shape {c['shape']}"
+                   + (f" spikes {len(c['spikes'])}" if c.get("spikes") else "")
+                   + (f" gap {c['gap']['gap']}" if c.get("gap") else "")
+                   + f" train {c['train'][-6:]}]") if c else "")
+            print(f"  {r['run']}  loss={r['loss']}  base={r['base_loss']}"
+                  f"  delta={r['delta']}  [{r['pairing']}]{cs}")
+        if g["paired"]:
+            st = g["paired"]
+            print(f"  PAIRED (in-pod, run {st['run']}): delta "
+                  f"{st['mean_delta']}  CI95 {st['ci95']}  "
+                  f"wins {st['persona_wins']}/{st['n']}  p={st['sign_p']}")
+        elif g["point_delta"] is not None:
+            print("  (point deltas only — rows predate the per-row "
+                  "row_nll dump; re-score to get the CI)")
+    for s in res["seams"]:
+        print(f"SEAM: {' vs '.join(s['shas'])} — {s['note']}")
+    for sk in res["skipped"]:
+        print(f"skipped {sk['run']}: {sk['why']}")
+
+
 def cmd_hygiene(args):
     res = hygiene.sweep(bad_shas=set(args.bad_sha or ()),
                         apply=args.apply)
@@ -707,6 +740,16 @@ def build_parser():
     s.add_argument("--apply", action="store_true",
                    help="actually delete (default: print the plan only)")
     s.set_defaults(func=cmd_hygiene)
+
+    s = sub.add_parser("trend", help="holdout NLL trend for a domain: "
+                       "reads ONLY the gated holdout.json artifacts, "
+                       "groups by split SHA (no cross-sha comparison), "
+                       "in-pod pairs get bootstrap CI from the per-row "
+                       "dumps")
+    s.add_argument("domain")
+    s.add_argument("--limit", type=int, default=24)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_trend)
 
     s = sub.add_parser("doctor", help="orphan sweep: live pods vs ledger")
     prov_arg(s)

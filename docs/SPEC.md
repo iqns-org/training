@@ -2153,3 +2153,51 @@ is documented in `docs/UI.md`.
   if its tar is ever GC'd, the NUMBER is in the manifest summary, the
   row spec and this register. Re-scoring bytes should need bytes that
   cannot vanish.
+
+
+(az) TREND MACHINERY — paired stats, train curves, the trend verb
+  (2026-11-27, the generic-loss-advice turn). Three machines built from
+  what (ay) left open:
+  1. ROW DUMPS (postproc/holdout_loss.py): score() now collects per-row
+     NLL keyed by CONTENT HASH (sha256[:12] of the row's messages) —
+     the persona/base pair aligns by identity, not by iteration order.
+     row_nll/base_row_nll ride the GATED holdout.json (~15 KB), the
+     manifest scrape line stays compact (dumps excluded from print).
+     trend_report turns a dump pair into a PAIRED sample: seeded
+     bootstrap (2000, BOOT_SEED fixed — two calls agree to the digit,
+     receipts not vibes) + exact sign test. Cross-model row noise
+     cancels; what remains is the weights change. Rows predating the
+     dump NEVER get a fabricated CI — the display says 'point deltas
+     only — re-score to get the CI' (928b5d itself predates its own
+     law: honest by construction).
+  2. TRAIN CURVES (orchestrator/quality.py): run.log's HF dict lines
+     ('loss': '4.757' QUOTED — parser written against the real 29ce66
+     log, tested on it; mangled-line regex fallback with (?<![A-Za-z_])
+     so 'logits_loss' can't masquerade) -> first/min/final, spike
+     (isolated >=40% jump vs both neighbours = LR/batch signature),
+     plateau, shape. The gap walks the LINEAGE to the train ANCESTOR
+     (the stage's own log holds only script prints) —
+     generalization_gap = holdout minus train floor, with the caveat
+     recorded in the docstring: only meaningful for bytes TRAINED on
+     that log (base refs: read shape, not gap). First live reading:
+     v3 gap +0.5154 (1.0575 over floor 0.5421, train 29ce66, shape
+     fitting) vs the leaky-v1 4eed0a row +0.3757 — the leak pulled the
+     holdout TOWARD the train floor, so the gap independently
+     corroborates the (ay) seam story without touching NLL levels.
+  3. THE VERB: `qtrain trend <domain>` + mcp `trend(domain)` (parity
+     law). Reads ONLY gated holdout.json artifacts (lane/local/tar
+     resolution in that order), restricts to spec kind=holdout rows
+     (never reads a 1.5 GB merge tar hunting for a file it cannot
+     have), groups by split SHA, refuses cross-sha comparison by
+     construction, and flags the UNKNOWN group (pre-(av) rows without
+     sha/law stamps) as HISTORY ONLY, comparable with nothing. Domain
+     scoping walks the stage lineage to the train row. Tests:
+     tests/test_quality.py (11: planted-shift recovery, determinism,
+     tie/empty edges, real-format traces, spike/stall/mangled, tar-
+     beats-raw precedence, seam declarations, cross-pod labeling).
+    Follow-ups queued, not shipped: behavioral probe battery as a stage
+    (name-claim/opener/distinct-n on fixed prompts at temperature — the
+    r2 flattening detector NLL cannot see) and checkpoint-trajectory
+    overbake (save_total_limit=1 currently makes 'pick an earlier
+    checkpoint' physically impossible; recipe-contract change, flag
+    before r4).

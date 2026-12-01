@@ -1287,6 +1287,19 @@ def graphs_query(ttl_h: str, ask: list[str]) -> dict:
 
 
 @mcp.tool
+def trend(domain: str, limit: int = 24) -> dict:
+    """Holdout-NLL trend for a domain (SPEC (az)): reads ONLY the
+    gate-required holdout.json artifacts, groups runs by split SHA —
+    comparison across shas is REFUSED, not averaged (era labels are
+    inadmissible; the sha is the unit). --score-base rows carry the
+    persona+base pair in one artifact with a per-row bootstrap CI;
+    train-curve shape (plateau/spikes/gap) rides it when run.log was
+    mirrored. Mirrors `qtrain trend` (parity law)."""
+    from orchestrator import quality
+    return quality.trend_report(domain, limit=limit)
+
+
+@mcp.tool
 def graphs_list(domain: str | None = None) -> dict:
     """Kernel index rollup: newest row per ttl@h (source lineage, rule
     verdicts, triple/skip/collision counts). The index is regenerable
