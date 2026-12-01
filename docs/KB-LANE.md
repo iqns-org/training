@@ -174,12 +174,14 @@ config-seam law holds.
 
 **Image-train note (the honest boundary):** the deployed mcp-trainer
 image (m-v0.5.1, training@7234920) PREDATES `ingest_*/graphs_*` — the
-tools landed in main only at 5517297. The live pod also carries
-kubectl-patch drift (env-less, pre-selector), and the rollout toward
-the env-staged spec stalled on a hostPort-claim race during a network-
-flake window (trainer restored by undo; envs stay staged). Convergence
+tools landed in main only at 5517297. The env-staged apply DID NOT
+LAND: `rollout undo` returned the live pod to the HEAD shape (env =
+`CORPORA_DIR` only) before the node went down — the KB-ACCEPT round-3
+forensics end the session with pi00 k3s crash-looping on
+`bad --node-ip "10.9.0.1,192.168.20.181"` (fleet DOWN; not a lane
+defect; the fix is an infra decision, not a re-apply). Convergence
 is ONE deliberate m-v0.5.2 train: tag → CI digest → pin + selector/
-drift fix → apply, while the node has stable egress.
+drift fix → apply, once k3s is stable.
 
 **Until then the lane is production-real from the workstation over a
 node tunnel** — same vault, same sidecar, same S3, same rules; only the
