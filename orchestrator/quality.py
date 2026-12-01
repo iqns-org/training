@@ -40,6 +40,12 @@ from . import storage
 from .config import ROOT
 from .ledger import Ledger
 
+# (ba) OOM law: holdout.json lives in a ~KB tar. A tar of the 64 MB+
+# class is NOT what this verb is for (merge artifacts are GB-scale and
+# their bodies must never enter trend memory on a pressured box) —
+# declared oversized, never downloaded.
+MAX_HOLDOUT_TAR = 64 * 1024 * 1024
+
 # bootstrap: 2000 seeded resamples — two `qtrain trend` calls agree to
 # the digit (receipts, not vibes)
 BOOT_N = 2000
@@ -189,6 +195,11 @@ def _holdout_bytes(rid: str, root: Path, require_lane: bool = True):
     local = root / "runs" / rid
     tar = local / "artifacts.tar.gz"
     if tar.is_file():
+        if tar.stat().st_size > MAX_HOLDOUT_TAR:
+            return None, "local", (f"local tar oversized "
+                                   f"({tar.stat().st_size} B > "
+                                   f"{MAX_HOLDOUT_TAR}) — refusing to "
+                                   "read into memory")
         try:
             rep = from_tar(tar.read_bytes())
             if rep is not None:
@@ -204,7 +215,13 @@ def _holdout_bytes(rid: str, root: Path, require_lane: bool = True):
     try:
         if not require_lane:
             return None, "local", "not harvested (no lane read)"
-        data = storage.vol_get(f"runs/{rid}/artifacts.tar.gz")
+        key = f"runs/{rid}/artifacts.tar.gz"
+        sz = storage.vol_size(key)
+        if sz is not None and sz > MAX_HOLDOUT_TAR:
+            return None, "lane", (f"lane tar oversized ({sz} B > "
+                                  f"{MAX_HOLDOUT_TAR}) — refused by "
+                                  "HEAD, body never downloaded")
+        data = storage.vol_get(key)
     except Exception as e:                               # noqa: BLE001
         return None, "lane", f"lane read failed: {str(e)[:60]}"
     if not data:

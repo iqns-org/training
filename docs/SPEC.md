@@ -2201,3 +2201,38 @@ is documented in `docs/UI.md`.
     overbake (save_total_limit=1 currently makes 'pick an earlier
     checkpoint' physically impossible; recipe-contract change, flag
     before r4).
+
+
+(ba) OOM, CONFIRMED — the missing mechanism behind half this week's
+  'phantom' outputs (2026-12-02). The user's diagnosis, journal-verified:
+  surface-7 (14 GiB, swap 4/4) ran multiple kill events DURING the
+  development windows: kernel OOM killed `code` at Dec01 17:53, chrome
+  at Dec02 00:58, rustc (2.3 GB RSS) at Dec02 03:42; systemd-oomd
+  killed 8 processes in forgejo-runner.service at Dec01 17:53:12 and
+  repeatedly killed ENTIRE ptyxis-spawn scopes — the cgroups the tool
+  shells live in. Reclassification, with its limit stated plainly:
+  a killed scope explains '(no output)', mid-batch truncation, and the
+  push-timeout window (forgejo's runner was being eaten at 17:53) —
+  it does NOT explain invented values (1.7181, phantom run ids, the
+  fake commit table). Lost output is a resource event; narrated output
+  is a discipline failure. The response law is unchanged and survives
+  either diagnosis: after any dead batch, re-read disk before claiming
+  — which is exactly how every phantom got caught.
+  Own offense, now codified: the dev probes called storage.vol_get on
+  multi-GB merge tars to answer existence/size questions — exactly the
+  RSS spike a pressure machine cannot afford. The repo already had
+  vol_head; it was never applied to my own reads. Now: storage.vol_size
+  (HEAD content-length: size NEVER justifies a body download) +
+  quality.MAX_HOLDOUT_TAR=64MB enforced BEFORE read_bytes (local stat)
+  and before vol_get (lane HEAD); oversized -> declared skip, body
+  never enters memory; tests pin both paths with a vol_get that RAISES
+  if touched. Audit note (not yet changed): _harvest mirrors run tars
+  bytes-in-hand (pod->RAM->disk) and the provenance verify leg reads
+  train-run tars — both are GB-capable on merge/full-FTT artifacts and
+  are the next candidates for streaming or the same HEAD gate.
+  Machine discipline (practice, not code): free -h + uptime before
+  spawning supervisor loops or pytest batches; never run full-suite +
+  lane reads + git fetch in one parallel batch on a pressured box;
+  one heavy call at a time when load > 8. Load was 10.6 at the audit
+  (four opencode procs ~1.8G, a live rustc, swap full) — this entry's
+  tests ran in single-shot calls for exactly that reason.

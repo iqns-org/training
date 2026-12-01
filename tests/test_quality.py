@@ -219,3 +219,40 @@ def test_trend_attaches_curve(tmp_path):
     c = rep["groups"][0]["rows"][0]["curve"]
     assert c["min"] == 1.2 and c["train"] == tr
     assert c["gap"]["gap"] == pytest.approx(-0.1425)
+
+
+def test_trend_refuses_oversized_tar_without_downloading(tmp_path,
+                                                          monkeypatch):
+    """(ba) OOM law: the size question must never cost a body read. A
+    GB-scale merge tar (or any artifact past MAX_HOLDOUT_TAR) is
+    declared oversized from HEAD/stat and NEVER downloaded — a dev
+    probe that vol_get()ed a 1.6 GB tar to print its length is what
+    killed shells under memory pressure this night."""
+    led = Ledger(tmp_path / "ledger.db")
+    tr = led.create("train", {"domain": "queer"})
+    rid = _stage(led, tr, "20261128-000000-huget")
+    led.update(rid, state="done", artifact_uri="runs/x/huge.tar.gz")
+
+    reads = []
+
+    def boom(key, *a, **k):
+        reads.append(key)
+        raise AssertionError("oversized tars must not be downloaded")
+    monkeypatch.setattr(quality.storage, "vol_size",
+                        lambda k: quality.MAX_HOLDOUT_TAR + 1)
+    monkeypatch.setattr(quality.storage, "vol_get", boom)
+    out = quality.trend_report("queer", led=led, root=tmp_path)
+    assert reads == []
+    assert out["groups"] == []
+    assert out["skipped"] and "oversized" in out["skipped"][0]["why"]
+
+    # local mirror path obeys the same ceiling (stat, no read)
+    d = tmp_path / "runs" / rid
+    d.mkdir(parents=True)
+    tar = d / "artifacts.tar.gz"
+    with tar.open("wb") as fh:
+        fh.seek(quality.MAX_HOLDOUT_TAR)
+        fh.write(b"\0")
+    monkeypatch.setattr(quality.storage, "vol_size", lambda k: None)
+    out2 = quality.trend_report("queer", led=led, root=tmp_path)
+    assert out2["skipped"] and "oversized" in out2["skipped"][0]["why"]

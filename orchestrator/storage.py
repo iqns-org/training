@@ -300,6 +300,25 @@ def vol_head(key: str) -> int:
     return r.status_code
 
 
+def vol_size(key: str) -> int | None:
+    """Content-Length via HEAD — None if absent or unreadable. The size
+    question NEVER justifies a body download: (ba) records a dev probe
+    that vol_get()ed a 1.6 GB merge tar to print its length and fed an
+    OOM-pressured machine. Existence -> vol_head, size -> vol_size,
+    content -> explicit read with a cap."""
+    c = vol_cfg()
+    if not c:
+        return None
+    r = s3_request("HEAD", c["endpoint"], c["region"], c["key"], c["secret"],
+                   f"/{c['bucket']}/{key}")
+    if r.status_code != 200:
+        return None
+    try:
+        return int(r.headers.get("content-length", ""))
+    except (TypeError, ValueError):
+        return None
+
+
 def vol_del(key: str) -> bool:
     """DELETE one volume-object (SPEC 13ao lane hygiene). Returns True on
     success. Retention policy is deliberate: only objects proven junk
