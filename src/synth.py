@@ -1011,240 +1011,251 @@ def cmd_graph(args):
     for f in files:
         stats["files"] += 1
         domain = args.domain or slug(f.stem)
-        prefix_lines, facts, skipped, _rdf = parse_ttl(f.read_text())
+        prefix_lines, facts_all, skipped, _rdf = parse_ttl(f.read_text())
         stats["skipped"] += skipped
-        if not facts:
+        if not facts_all:
             continue
         gsha = hashlib.sha256(f.read_bytes()).hexdigest()[:16]
-        stats["facts"] += len(facts)
-        ctx = ttl_context(prefix_lines, facts)
+        stats["facts"] += len(facts_all)
         stem = slug(f.stem)
-        # Cardinality discipline (measured 2026-12-01, first REAL fleet
-        # graph through this bridge — KB-LANE demo): the fixture
-        # evaluator's ONE. law asserts exactly one row, but extracted
-        # graphs are legitimately MULTI-VALUED (one hazard → many
-        # controls, one entity → many evidence quotes). Scalar families
-        # (qa/hops/hops3/cfkg/abstain) may only use (s,p) pairs with a
-        # unique object in the closed world; multi-valued rows stay out
-        # (their home is the EACH-shaped cite-the-proof family, REGIMES
-        # backlog). Toy fixtures could not teach us this; real data did.
-        sp_count = Counter((s, p) for s, p, _o, _n in facts)
+        # Windowed subgraph templates (2026-12-02, construction
+        # round-4): one big WORLD per doc was DEAD — ctx exceeded
+        # sequence_len 100x and bundle verify timed out. Each
+        # window is its own closed world: qa/hops/cfkg/abstain
+        # golds compute inside it, so they stay self-consistent.
+        win = max(8, args.max_facts)
+        chunks = ([facts_all[i:i + win]
+                    for i in range(0, len(facts_all), win)]
+                  if len(facts_all) > win else [facts_all])
+        for wi, facts in enumerate(chunks):
+            wid = "" if len(chunks) == 1 else "-w%d" % wi
+            ctx = ttl_context(prefix_lines, facts)
+            # Cardinality discipline (measured 2026-12-01, first REAL fleet
+            # graph through this bridge — KB-LANE demo): the fixture
+            # evaluator's ONE. law asserts exactly one row, but extracted
+            # graphs are legitimately MULTI-VALUED (one hazard → many
+            # controls, one entity → many evidence quotes). Scalar families
+            # (qa/hops/hops3/cfkg/abstain) may only use (s,p) pairs with a
+            # unique object in the closed world; multi-valued rows stay out
+            # (their home is the EACH-shaped cite-the-proof family, REGIMES
+            # backlog). Toy fixtures could not teach us this; real data did.
+            sp_count = Counter((s, p) for s, p, _o, _n in facts)
 
-        def scalar(s, p):
-            return sp_count[(s, p)] == 1
+            def scalar(s, p):
+                return sp_count[(s, p)] == 1
 
-        entries = []
-        for s, p, o, native in facts[:args.max_facts]:
-            if sp_count[(s, p)] > 1:
-                continue
-            entries.append({
-                "subj": s, "pred": p, "obj": o if native is None else native,
-                "slabel": label(s), "plabel": label(p),
-            })
-        if entries:
-            stmts = ("READ WORLD {domain.subj} {domain.pred} my:?v . ONE.\n"
-                     "RETURN my:?v.")
-            rec = make_template("nl-to-ir", f"graph.{domain}.{stem}--qa",
-                                "QA", [
-                {"role": "assistant", "content": ctx},
-                {"role": "user", "content": "{phrasing}"},
-                {"role": "assistant", "content": stmts},
-            ], {"valid": True, "returned": "{domain.obj}",
-                "world_add": [], "world_delete": [],
-                "memory_add": [], "memory_delete": [], "emitted": []})
-            rec["id"] = f"graph/{domain}/{stem}--qa"
-            rec["comment"] = f"graph QA over {f.name}@{gsha} (FRAMEWORK P4)"
-            rec["variants"] = {"domain": entries, "phrasing": QA_PHRASINGS}
-            if _verify_scenario(rec):
-                write_template(rec, out_root)
-                stats["templates"] += 1
-            else:
-                stats["preflight_fail"].append(rec["id"])
-        # hop-2: s -> m -> o chains through shared entity nodes
-        by_subj = {}
-        for s, p, o, native in facts:
-            by_subj.setdefault(s, []).append((p, o, native))
-        hops = []
-        for s, p1, m, _n1 in facts:
-            if _n1 is not None or m not in by_subj or m == s:
-                continue
-            if not scalar(s, p1):
-                continue
-            for p2, o, native2 in by_subj[m]:
-                if o != m and scalar(m, p2) and len(hops) < args.max_facts:
-                    hops.append({"subj": s, "p1": p1, "mid": m, "p2": p2,
-                                 "obj": o if native2 is None else native2,
-                                 "slabel": label(s),
-                                 "p1label": label(p1), "p2label": label(p2)})
-        if hops:
-            stmts = ("READ WORLD {domain.subj} {domain.p1} my:?m . ONE.\n"
-                     "READ WORLD my:?m {domain.p2} my:?o . ONE.\n"
-                     "BIND my:?pair = [my:?m, my:?o].\n"
-                     "RETURN my:?pair.")
-            rec = make_template("nl-to-ir", f"graph.{domain}.{stem}--hops",
-                                "HOPS", [
-                {"role": "assistant", "content": ctx},
-                {"role": "user", "content": "{phrasing}"},
-                {"role": "assistant", "content": stmts},
-            ], {"valid": True, "returned": ["{domain.mid}", "{domain.obj}"],
-                "world_add": [], "world_delete": [],
-                "memory_add": [], "memory_delete": [], "emitted": []})
-            rec["id"] = f"graph/{domain}/{stem}--hops"
-            rec["comment"] = f"hop-ladder over {f.name}@{gsha} (FRAMEWORK P6)"
-            rec["variants"] = {"domain": hops, "phrasing": HOP_PHRASINGS}
-            if _verify_scenario(rec):
-                write_template(rec, out_root)
-                stats["templates"] += 1
-            else:
-                stats["preflight_fail"].append(rec["id"])
-        # hop-3 (r3 depth ladder): s -> m -> n -> o through TWO shared
-        # hub nodes; the bench hop2/hop-count questions need chains the
-        # two-step rows never compose. Same law as hop-2: every answer is
-        # RECOMPUTED from the ctx by the fixture, never stored.
-        hops3 = []
-        for s, p1, m, _n1 in facts:
-            if _n1 is not None or m not in by_subj or m == s:
-                continue
-            if not scalar(s, p1):
-                continue
-            for p2, n, native2 in by_subj[m]:
-                if native2 is not None or n == m or n == s or n not in by_subj:
+            entries = []
+            for s, p, o, native in facts[:args.max_facts]:
+                if sp_count[(s, p)] > 1:
                     continue
-                if not scalar(m, p2):
+                entries.append({
+                    "subj": s, "pred": p, "obj": o if native is None else native,
+                    "slabel": label(s), "plabel": label(p),
+                })
+            if entries:
+                stmts = ("READ WORLD {domain.subj} {domain.pred} my:?v . ONE.\n"
+                         "RETURN my:?v.")
+                rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--qa",
+                                    "QA", [
+                    {"role": "assistant", "content": ctx},
+                    {"role": "user", "content": "{phrasing}"},
+                    {"role": "assistant", "content": stmts},
+                ], {"valid": True, "returned": "{domain.obj}",
+                    "world_add": [], "world_delete": [],
+                    "memory_add": [], "memory_delete": [], "emitted": []})
+                rec["id"] = f"graph/{domain}/{stem}{wid}--qa"
+                rec["comment"] = f"graph QA over {f.name}@{gsha} (FRAMEWORK P4)"
+                rec["variants"] = {"domain": entries, "phrasing": QA_PHRASINGS}
+                if _verify_scenario(rec):
+                    write_template(rec, out_root)
+                    stats["templates"] += 1
+                else:
+                    stats["preflight_fail"].append(rec["id"])
+            # hop-2: s -> m -> o chains through shared entity nodes
+            by_subj = {}
+            for s, p, o, native in facts:
+                by_subj.setdefault(s, []).append((p, o, native))
+            hops = []
+            for s, p1, m, _n1 in facts:
+                if _n1 is not None or m not in by_subj or m == s:
                     continue
-                for p3, o, native3 in by_subj[n]:
-                    if (o != n and o != m and o != s
-                            and scalar(n, p3)
-                            and len(hops3) < args.max_facts):
-                        hops3.append({
-                            "subj": s, "p1": p1, "mid": m, "p2": p2,
-                            "mid2": n, "p3": p3,
-                            "obj": o if native3 is None else native3,
-                            "slabel": label(s), "p1label": label(p1),
-                            "p2label": label(p2), "p3label": label(p3),
-                            "m2label": label(n)})
-        if hops3:
-            stmts = ("READ WORLD {domain.subj} {domain.p1} my:?m . ONE.\n"
-                     "READ WORLD my:?m {domain.p2} my:?n . ONE.\n"
-                     "READ WORLD my:?n {domain.p3} my:?o . ONE.\n"
-                     "BIND my:?trio = [my:?m, my:?n, my:?o].\n"
-                     "RETURN my:?trio.")
-            rec = make_template("nl-to-ir", f"graph.{domain}.{stem}--hops3",
-                                "HOPS3", [
-                {"role": "assistant", "content": ctx},
-                {"role": "user", "content": "{phrasing}"},
-                {"role": "assistant", "content": stmts},
-            ], {"valid": True,
-                "returned": ["{domain.mid}", "{domain.mid2}", "{domain.obj}"],
-                "world_add": [], "world_delete": [],
-                "memory_add": [], "memory_delete": [], "emitted": []})
-            rec["id"] = f"graph/{domain}/{stem}--hops3"
-            rec["comment"] = f"three-step ladder over {f.name}@{gsha} (r3)"
-            rec["variants"] = {"domain": hops3, "phrasing": HOP3_PHRASINGS}
-            if _verify_scenario(rec):
-                write_template(rec, out_root)
-                stats["templates"] += 1
-            else:
-                stats["preflight_fail"].append(rec["id"])
-        # CFKG (REGIMES R2): counterfactual edits — rewrite ONE fact, the
-        # right answer is what the EDITED graph says, never what memory
-        # says. Trains graph-reading over parametric priors — the skill
-        # that makes retrieval-grounded serving actually hold (legal/
-        # construction facts CHANGE). Alt values preserve the literal type
-        # so the fixture's typed assert comparison holds.
-        qnames = sorted({o for _s, _p, o, native in facts if native is None})
-        first_pfx = "my"
-        for _l in prefix_lines:                    # e.g. "PREFIX kb: <urn:...>."
-            _m = re.match(r"PREFIX (\S+):", _l)
-            if _m:
-                first_pfx = _m.group(1)
-                break
-        cf_entries = []
-        for i, (s, p, o_ir, native) in enumerate(facts[:args.max_facts]):
-            if not scalar(s, p):
-                continue
-            if native is None:                       # qname object
-                pool = [q for q in qnames if q != o_ir]
-                alt = alt_ir = pool[i % len(pool)] if pool \
-                    else f"{first_pfx}:cf{i}"
-            elif isinstance(native, bool):
-                alt = not native
-                alt_ir = "true" if alt else "false"
-            elif isinstance(native, (int, float)):
-                alt = native + 100
-                alt_ir = str(alt)
-            else:                                    # string literal
-                alt = f"{native}-cf"
-                alt_ir = f'"{alt}"'
-            edited = [t if k != i else (s, p, alt_ir,
-                                        None if native is None else alt)
-                      for k, t in enumerate(facts)]
-            cf_entries.append({"ctx": ttl_context(prefix_lines, edited),
-                               "subj": s, "pred": p, "obj": alt,
-                               "orig": o_ir, "slabel": label(s),
-                               "plabel": label(p)})
-        if cf_entries:
-            rec = make_template("nl-to-ir", f"graph.{domain}.{stem}--cfkg",
-                                "CFKG", [
-                {"role": "assistant", "content": "{domain.ctx}"},
-                {"role": "user", "content": "{phrasing}"},
-                {"role": "assistant", "content":
-                 "READ WORLD {domain.subj} {domain.pred} my:?v . ONE.\n"
-                 "RETURN my:?v."},
-            ], {"valid": True, "returned": "{domain.obj}",
-                "world_add": [], "world_delete": [],
-                "memory_add": [], "memory_delete": [], "emitted": []})
-            rec["id"] = f"graph/{domain}/{stem}--cfkg"
-            rec["comment"] = (f"counterfactual graph edits over {f.name}@"
-                              f"{gsha} (REGIMES R2): answer follows the "
-                              f"EDITED graph, never memory")
-            rec["variants"] = {"domain": cf_entries, "phrasing": QA_PHRASINGS}
-            if _verify_scenario(rec):
-                write_template(rec, out_root)
-                stats["templates"] += 1
-                stats["counterfactuals"] = stats.get("counterfactuals", 0) \
-                    + len(cf_entries)
-            else:
-                stats["preflight_fail"].append(rec["id"])
-        # abstain: remove each fact, the lookup must stop being derivable
-        ab_entries = []
-        for i, (s, p, o, native) in enumerate(facts[:args.max_facts]):
-            if not scalar(s, p):
-                continue        # multi-valued: removal leaves rows, not a gap
-            reduced = ttl_context(prefix_lines,
-                                  [t for k, t in enumerate(facts) if k != i])
-            ab_entries.append({"ctx": reduced, "subj": s, "pred": p,
-                               "obj": o if native is None else native,
-                               "slabel": label(s), "plabel": label(p)})
-        if ab_entries:
-            ab = make_template("abstain", f"graph.{domain}.{stem}",
-                               "ABSTAIN", [
-                {"role": "assistant", "content": "{domain.ctx}"},
-                {"role": "user", "content":
-                 "What is the {domain.plabel} of the {domain.slabel}?"},
-                {"role": "assistant", "content": "{domain.gvar}"},
-            ], {"not_derivable": True,
-                "program": ("READ WORLD {domain.subj} {domain.pred} my:?v "
-                            ". ONE.\nRETURN my:?v.")})
-            ab["id"] = f"graph/{domain}/{stem}--abstain"
-            ab["comment"] = f"abstention over {f.name}@{gsha} (FRAMEWORK P12)"
-            # r4 gold-diversity (D3): every entry carries its OWN full
-            # gold sentence (ABSTAIN_GOLDS rotation keyed by entry):
-            # it QUOTES the missing plabel of the subject and never
-            # the removed VALUE — the obj is excluded by construction,
-            # a refusal that recites the answer teaches the wrong law.
-            # 120 rows / 1 gold becomes ~120 distinct refusals.
-            ab["variants"] = {"domain": [dict(
-                e, gvar=pick_variant(j, ABSTAIN_GOLDS).format(
-                    gap=f"no {e['plabel']} fact for {e['slabel']} "
-                        f"({e['subj']} {e['pred']} is what the "
-                        "question needs)"))
-                for j, e in enumerate(ab_entries)]}
-            if preflight(ab) == []:
-                write_template(ab, out_root)
-                stats["templates"] += 1
-            else:
-                stats["preflight_fail"].append(ab["id"])
+                if not scalar(s, p1):
+                    continue
+                for p2, o, native2 in by_subj[m]:
+                    if o != m and scalar(m, p2) and len(hops) < args.max_facts:
+                        hops.append({"subj": s, "p1": p1, "mid": m, "p2": p2,
+                                     "obj": o if native2 is None else native2,
+                                     "slabel": label(s),
+                                     "p1label": label(p1), "p2label": label(p2)})
+            if hops:
+                stmts = ("READ WORLD {domain.subj} {domain.p1} my:?m . ONE.\n"
+                         "READ WORLD my:?m {domain.p2} my:?o . ONE.\n"
+                         "BIND my:?pair = [my:?m, my:?o].\n"
+                         "RETURN my:?pair.")
+                rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--hops",
+                                    "HOPS", [
+                    {"role": "assistant", "content": ctx},
+                    {"role": "user", "content": "{phrasing}"},
+                    {"role": "assistant", "content": stmts},
+                ], {"valid": True, "returned": ["{domain.mid}", "{domain.obj}"],
+                    "world_add": [], "world_delete": [],
+                    "memory_add": [], "memory_delete": [], "emitted": []})
+                rec["id"] = f"graph/{domain}/{stem}{wid}--hops"
+                rec["comment"] = f"hop-ladder over {f.name}@{gsha} (FRAMEWORK P6)"
+                rec["variants"] = {"domain": hops, "phrasing": HOP_PHRASINGS}
+                if _verify_scenario(rec):
+                    write_template(rec, out_root)
+                    stats["templates"] += 1
+                else:
+                    stats["preflight_fail"].append(rec["id"])
+            # hop-3 (r3 depth ladder): s -> m -> n -> o through TWO shared
+            # hub nodes; the bench hop2/hop-count questions need chains the
+            # two-step rows never compose. Same law as hop-2: every answer is
+            # RECOMPUTED from the ctx by the fixture, never stored.
+            hops3 = []
+            for s, p1, m, _n1 in facts:
+                if _n1 is not None or m not in by_subj or m == s:
+                    continue
+                if not scalar(s, p1):
+                    continue
+                for p2, n, native2 in by_subj[m]:
+                    if native2 is not None or n == m or n == s or n not in by_subj:
+                        continue
+                    if not scalar(m, p2):
+                        continue
+                    for p3, o, native3 in by_subj[n]:
+                        if (o != n and o != m and o != s
+                                and scalar(n, p3)
+                                and len(hops3) < args.max_facts):
+                            hops3.append({
+                                "subj": s, "p1": p1, "mid": m, "p2": p2,
+                                "mid2": n, "p3": p3,
+                                "obj": o if native3 is None else native3,
+                                "slabel": label(s), "p1label": label(p1),
+                                "p2label": label(p2), "p3label": label(p3),
+                                "m2label": label(n)})
+            if hops3:
+                stmts = ("READ WORLD {domain.subj} {domain.p1} my:?m . ONE.\n"
+                         "READ WORLD my:?m {domain.p2} my:?n . ONE.\n"
+                         "READ WORLD my:?n {domain.p3} my:?o . ONE.\n"
+                         "BIND my:?trio = [my:?m, my:?n, my:?o].\n"
+                         "RETURN my:?trio.")
+                rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--hops3",
+                                    "HOPS3", [
+                    {"role": "assistant", "content": ctx},
+                    {"role": "user", "content": "{phrasing}"},
+                    {"role": "assistant", "content": stmts},
+                ], {"valid": True,
+                    "returned": ["{domain.mid}", "{domain.mid2}", "{domain.obj}"],
+                    "world_add": [], "world_delete": [],
+                    "memory_add": [], "memory_delete": [], "emitted": []})
+                rec["id"] = f"graph/{domain}/{stem}{wid}--hops3"
+                rec["comment"] = f"three-step ladder over {f.name}@{gsha} (r3)"
+                rec["variants"] = {"domain": hops3, "phrasing": HOP3_PHRASINGS}
+                if _verify_scenario(rec):
+                    write_template(rec, out_root)
+                    stats["templates"] += 1
+                else:
+                    stats["preflight_fail"].append(rec["id"])
+            # CFKG (REGIMES R2): counterfactual edits — rewrite ONE fact, the
+            # right answer is what the EDITED graph says, never what memory
+            # says. Trains graph-reading over parametric priors — the skill
+            # that makes retrieval-grounded serving actually hold (legal/
+            # construction facts CHANGE). Alt values preserve the literal type
+            # so the fixture's typed assert comparison holds.
+            qnames = sorted({o for _s, _p, o, native in facts if native is None})
+            first_pfx = "my"
+            for _l in prefix_lines:                    # e.g. "PREFIX kb: <urn:...>."
+                _m = re.match(r"PREFIX (\S+):", _l)
+                if _m:
+                    first_pfx = _m.group(1)
+                    break
+            cf_entries = []
+            for i, (s, p, o_ir, native) in enumerate(facts[:args.max_facts]):
+                if not scalar(s, p):
+                    continue
+                if native is None:                       # qname object
+                    pool = [q for q in qnames if q != o_ir]
+                    alt = alt_ir = pool[i % len(pool)] if pool \
+                        else f"{first_pfx}:cf{i}"
+                elif isinstance(native, bool):
+                    alt = not native
+                    alt_ir = "true" if alt else "false"
+                elif isinstance(native, (int, float)):
+                    alt = native + 100
+                    alt_ir = str(alt)
+                else:                                    # string literal
+                    alt = f"{native}-cf"
+                    alt_ir = f'"{alt}"'
+                edited = [t if k != i else (s, p, alt_ir,
+                                            None if native is None else alt)
+                          for k, t in enumerate(facts)]
+                cf_entries.append({"ctx": ttl_context(prefix_lines, edited),
+                                   "subj": s, "pred": p, "obj": alt,
+                                   "orig": o_ir, "slabel": label(s),
+                                   "plabel": label(p)})
+            if cf_entries:
+                rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--cfkg",
+                                    "CFKG", [
+                    {"role": "assistant", "content": "{domain.ctx}"},
+                    {"role": "user", "content": "{phrasing}"},
+                    {"role": "assistant", "content":
+                     "READ WORLD {domain.subj} {domain.pred} my:?v . ONE.\n"
+                     "RETURN my:?v."},
+                ], {"valid": True, "returned": "{domain.obj}",
+                    "world_add": [], "world_delete": [],
+                    "memory_add": [], "memory_delete": [], "emitted": []})
+                rec["id"] = f"graph/{domain}/{stem}{wid}--cfkg"
+                rec["comment"] = (f"counterfactual graph edits over {f.name}@"
+                                  f"{gsha} (REGIMES R2): answer follows the "
+                                  f"EDITED graph, never memory")
+                rec["variants"] = {"domain": cf_entries, "phrasing": QA_PHRASINGS}
+                if _verify_scenario(rec):
+                    write_template(rec, out_root)
+                    stats["templates"] += 1
+                    stats["counterfactuals"] = stats.get("counterfactuals", 0) \
+                        + len(cf_entries)
+                else:
+                    stats["preflight_fail"].append(rec["id"])
+            # abstain: remove each fact, the lookup must stop being derivable
+            ab_entries = []
+            for i, (s, p, o, native) in enumerate(facts[:args.max_facts]):
+                if not scalar(s, p):
+                    continue        # multi-valued: removal leaves rows, not a gap
+                reduced = ttl_context(prefix_lines,
+                                      [t for k, t in enumerate(facts) if k != i])
+                ab_entries.append({"ctx": reduced, "subj": s, "pred": p,
+                                   "obj": o if native is None else native,
+                                   "slabel": label(s), "plabel": label(p)})
+            if ab_entries:
+                ab = make_template("abstain", f"graph.{domain}.{stem}{wid}",
+                                   "ABSTAIN", [
+                    {"role": "assistant", "content": "{domain.ctx}"},
+                    {"role": "user", "content":
+                     "What is the {domain.plabel} of the {domain.slabel}?"},
+                    {"role": "assistant", "content": "{domain.gvar}"},
+                ], {"not_derivable": True,
+                    "program": ("READ WORLD {domain.subj} {domain.pred} my:?v "
+                                ". ONE.\nRETURN my:?v.")})
+                ab["id"] = f"graph/{domain}/{stem}{wid}--abstain"
+                ab["comment"] = f"abstention over {f.name}@{gsha} (FRAMEWORK P12)"
+                # r4 gold-diversity (D3): every entry carries its OWN full
+                # gold sentence (ABSTAIN_GOLDS rotation keyed by entry):
+                # it QUOTES the missing plabel of the subject and never
+                # the removed VALUE — the obj is excluded by construction,
+                # a refusal that recites the answer teaches the wrong law.
+                # 120 rows / 1 gold becomes ~120 distinct refusals.
+                ab["variants"] = {"domain": [dict(
+                    e, gvar=pick_variant(j, ABSTAIN_GOLDS).format(
+                        gap=f"no {e['plabel']} fact for {e['slabel']} "
+                            f"({e['subj']} {e['pred']} is what the "
+                            "question needs)"))
+                    for j, e in enumerate(ab_entries)]}
+                if preflight(ab) == []:
+                    write_template(ab, out_root)
+                    stats["templates"] += 1
+                else:
+                    stats["preflight_fail"].append(ab["id"])
     print(json.dumps(stats, indent=1, ensure_ascii=False))
     return 0
 
