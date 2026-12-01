@@ -600,6 +600,13 @@ def relaunch(run_id: str, *, poll: int = 20, max_runtime: int = 4 * 3600,
             get_run = storage.vol_get
             put_run = lambda k, d, ct="": storage.vol_put(k, d)  # noqa: E731
             lane = "volume"
+        elif provider == "gpuai":
+            # presign lane: rustfs + public URLs (jobs can't mount the
+            # RunPod volume; agent self-boots from JOB_PAYLOAD_URL)
+            get_run = storage.get_object
+            put_run = lambda k, d, ct="": storage.put_object(k, d, ct)  # noqa: E731
+            vol = None
+            lane = "presign"
         else:
             raise ProviderError(f"relaunch: provider {provider!r} "
                                 "unsupported")

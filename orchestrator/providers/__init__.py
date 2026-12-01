@@ -1,11 +1,13 @@
 """Provider registry."""
 
+from .gpuai import GpuAiProvider
 from .local import LocalProvider
 from .mock import MockProvider
 from .runpod import RunpodProvider
 
 _PROVIDERS = {
     "runpod": RunpodProvider,
+    "gpuai": GpuAiProvider,
     "local": LocalProvider,
     "mock": MockProvider,
 }
