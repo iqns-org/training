@@ -2436,6 +2436,41 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
         inputs.append({"name": fname,
                        "path": f"{mount}/runs/{run_id}/script/{fname}",
                        "sha256": hashlib.sha256(data).hexdigest()})
+    if kind == "serve-bench":
+        # EXEC-TIER A/B (construction eval lane, 2026-12-02): when the
+        # workstation has built a bench config (synth bench), ship it —
+        # plus the scorer itself (orchestrator/bench.py) and the src
+        # fixture trio — as sha-verified file inputs, and boot ONE pod
+        # with the base + the --in adapter (vLLM --enable-lora): base
+        # and adapter get graded by the SAME engine, the SAME scorer,
+        # the SAME messages shape the training rows use. No bench file
+        # = legacy capability probes, behavior unchanged.
+        bench_cfg = ROOT / "tmp" / "kb-bench" / "construction.json"
+        trio = {"bench.py": ROOT / "orchestrator" / "bench.py",
+                "ir-compile.py": ROOT / "src" / "ir-compile.py",
+                "ir-check-scenarios.py": ROOT / "src" / "ir-check-scenarios.py",
+                "ir-ast-sanity.py": ROOT / "src" / "ir-ast-sanity.py"}
+        if bench_cfg.is_file() and all(f.is_file() for f in trio.values()):
+            ab = base_model or _recipe_base_from_row(from_run, leg) or ""
+            if not ab:
+                err = ("serve-bench with bench.json needs a base model — "
+                       "pass --base, or the from-run must record a recipe "
+                       "that declares one (the adapter is meaningless "
+                       "without the weights it was trained on)")
+                led.update(run_id, state="failed", error=err[:400])
+                return {"status": "error", "run_id": run_id, "error": err}
+            base_model = ab
+            for fname, fpath in [("bench.json", bench_cfg), *trio.items()]:
+                data = fpath.read_bytes()
+                scripts[fname] = data
+                inputs.append({"name": fname,
+                               "path": f"{mount}/runs/{run_id}/script/{fname}",
+                               "sha256": hashlib.sha256(data).hexdigest()})
+            cmd += (f" --bench /work/inputs/bench.json"
+                    f" --base {shlex.quote(base_model)}")
+        elif bench_cfg.is_file():
+            print("stage: bench.json present but scorer trio incomplete"
+                  " — shipping legacy probes", file=sys.stderr)
     if spec.get("prelude"):
         # wrap LAST: the runner execs shlex.split(command) — no shell — so
         # the whole chain must arrive as ONE quoted `sh -c` invocation

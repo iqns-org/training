@@ -213,12 +213,18 @@ def _engine():
     src/ir-check-scenarios.py — the SAME fixture that gold-verifies
     every training row at bundle time). An exec-tier verdict computed
     by an interpreter other than the one that minted the golds would
-    measure the seam, not the model."""
+    measure the seam, not the model.
+    BENCH_SRC (2026-12-02): the stage pods ship this module + the src
+    trio as file inputs; when relocated, the trio sits next to
+    bench.py, not two dirs up. One scorer, both worlds — the pod must
+    grade with the EXACT code that grades locally."""
     global _ENGINE
     if _ENGINE is None:
         import importlib.machinery
         import importlib.util
-        root = pathlib.Path(__file__).resolve().parents[1] / "src"
+        env = __import__("os").environ.get("BENCH_SRC", "").strip()
+        root = (pathlib.Path(env) if env else
+                pathlib.Path(__file__).resolve().parents[1] / "src")
 
         def _load(name, fn):
             path = root / fn

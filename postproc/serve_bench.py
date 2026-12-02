@@ -62,6 +62,51 @@ def score(check: str, text: str) -> bool:
     return len(text.strip()) > 0
 
 
+def _run_bench(api_base: str, args) -> dict:
+    """Exec-tier A/B: the shipped bench (227 construction questions,
+    ctx + gold IR per row) runs against BOTH served names on the one
+    engine — args.served is the base, args.adapter_name the LoRA.
+    The scorer is the workstation's orchestrator/bench.py VERBATIM
+    (file input + BENCH_SRC pointing at its relocated trio): a pod
+    verdict and a local verdict CANNOT drift by construction. The ctx
+    is sent as the assistant preamble — the SAME shape the training
+    rows carry — because a bench that chats user-only grades the
+    packaging seam, not the knowledge."""
+    import bench as benchmod                 # shipped next to us
+    cfg = json.loads(open(args.bench).read())
+    out = {}
+    for name, label in ((args.served, "base"), (args.adapter_name, "adapter")):
+        per, rows = {}, []
+        for q in cfg["questions"]:
+            bucket = q["id"].rsplit("-", 1)[0]
+            cell = per.setdefault(bucket, {"pass": 0, "fail": 0,
+                                           "other": 0, "n": 0})
+            cell["n"] += 1
+            row = {"id": q["id"], "bucket": bucket, "verdict": "other"}
+            try:
+                r = post(f"{api_base}/v1/chat/completions", {
+                    "model": name,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                    "messages": [{"role": "assistant", "content": q["ctx"]},
+                                 {"role": "user", "content": q["prompt"]}],
+                    "temperature": 0, "seed": 7,
+                    "max_tokens": int(q.get("max_tokens", 640))},
+                    timeout=240)
+                answer = r["choices"][0]["message"]["content"]
+                row["verdict"] = benchmod.score(q.get("check", "exec"),
+                                                answer, q)
+                row["answer"] = answer[:240]
+            except Exception as e:           # noqa: BLE001 — one bad
+                row["error"] = str(e)[:160]  # request is a measurement
+            cell["pass" if row["verdict"] == "PASS" else
+                 "fail" if row["verdict"] == "FAIL" else "other"] += 1
+            rows.append(row)
+        tot = {k: sum(c[k] for c in per.values())
+               for k in ("pass", "fail", "other", "n")}
+        out[label] = {"per_bucket": per, "overall": tot, "rows": rows}
+    return out
+
+
 def model_summary(model_dir: str) -> dict:
     """Bytes-per-dtype from safetensors headers only (no tensor load):
     documents WHAT the engine was pointed at, so a serve verdict can
@@ -122,19 +167,43 @@ def main() -> int:
     ap.add_argument("--gpu-util", type=float, default=0.90)
     ap.add_argument("--ready-timeout", type=int, default=1200,
                     help="vLLM cold start incl. first-run compile")
+    ap.add_argument("--base", default="",
+                    help="adapter mode: HF id of the model the LoRA was "
+                         "trained on. With --bench, vLLM boots THIS base "
+                         "with --enable-lora and the --in adapter "
+                         "attached, so base and adapter are graded by "
+                         "ONE engine on ONE pod (same torch, same "
+                         "template, same temperature — a fair A/B)")
+    ap.add_argument("--bench", default="",
+                    help="exec-tier bench config (synth bench output): "
+                         "questions carry ctx + gold IR; the answer is "
+                         "parsed + EXECUTED against the closed-world "
+                         "fixture. Scores are measurements, never "
+                         "crashes — a wrong answer exits 0.")
+    ap.add_argument("--adapter-name", default="construct-adapter")
+    ap.add_argument("--bench-per", type=int, default=0,
+                    help="cap questions per bucket (0 = all)")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": VENV_PREFIX}
+    bench_mode = bool(args.bench and args.base)
+    if bench_mode:
+        model_arg = args.base
+        extra = ["--enable-lora", "--max-lora-rank", "64",
+                 "--lora-modules", f"{args.adapter_name}={args.input}"]
+    else:
+        model_arg = args.input
+        extra = []
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server",
-           "--model", args.input,
-           "--served-model-name", args.served,
+           "--model", model_arg,
+           "--served-model-name", args.served] + extra + [
            "--port", str(args.port),
            "--max-model-len", str(args.max_len),
            "--gpu-memory-utilization", str(args.gpu_util),
            "--enforce-eager"]
     log_path = "/work/vllm.log"
-    result = {"cmd": cmd[2:], "model": args.input,
+    result = {"cmd": cmd[2:], "model": model_arg,
               "summary": model_summary(args.input), "rows": []}
 
     with open(log_path, "wb") as logf:
@@ -186,6 +255,8 @@ def main() -> int:
                             row["error"] = str(e)[:160]
                         row["latency_s"] = round(time.time() - t1, 2)
                         result["rows"].append(row)
+                if bench_mode:
+                    result["bench"] = _run_bench(base, args)
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
@@ -224,11 +295,17 @@ def main() -> int:
     transport_all_200 = all("error" not in r for r in result["rows"])
     result["verdict"] = ("served" if transport_all_200
                          else "served_with_transport_errors")
+    if "bench" in result:
+        # strip per-row answers from the RECEIPT print (the tar keeps
+        # them); stdout stays a summary, forensics stay in the file
+        result["bench_summary"] = {
+            lbl: d["overall"] for lbl, d in result["bench"].items()}
     with open(os.path.join(args.out, "serve_bench.json"), "w") as f:
         json.dump(result, f, indent=1)
     print(json.dumps({"boot_s": result["boot_s"],
                       "pass_by_question": passes,
-                      "verdict": result["verdict"]}), flush=True)
+                      "verdict": result["verdict"],
+                      "bench": result.get("bench_summary")}), flush=True)
     # the gate is the FILE (serve_bench.json); a scored-wrong answer is
     # a finding to read, not a crash to retry. Only transport death is.
     return 0 if transport_all_200 else 1
