@@ -1083,7 +1083,9 @@ def synth_abstain(per_code: int = 2, out: str | None = None) -> dict:
 
 @mcp.tool
 def synth_graph(ttl_path: str, domain: str | None = None,
-                max_facts: int = 50, out: str | None = None) -> dict:
+                max_facts: int = 50, out: str | None = None,
+                decoys: int = 6, max_each: int = 6,
+                dpo_out: str | None = None) -> dict:
     """P4/P6/P12 over REAL knowledge: a .ttl file (or directory of them,
     e.g. rmcp-extract funnel output) becomes graph QA / hop-ladder /
     abstention scenario templates — every answer is RECOMPUTED by the
@@ -1091,9 +1093,29 @@ def synth_graph(ttl_path: str, domain: str | None = None,
     cognition bridge: the same graph teaches facts and reasoning."""
     if not Path(ttl_path).exists():
         return {"error": f"no such ttl path: {ttl_path}"}
-    argv = ["graph", ttl_path, "--max-facts", str(max_facts)]
+    argv = ["graph", ttl_path, "--max-facts", str(max_facts),
+            "--decoys", str(decoys), "--max-each", str(max_each)]
     if domain:
         argv += ["--domain", domain]
+    if dpo_out:
+        argv += ["--dpo-out", dpo_out]
+    if out:
+        argv += ["--out", out]
+    return _synth_run(argv)
+
+
+@mcp.tool
+def synth_fuse(ttl_path: str, domain: str = "construction",
+               out: str | None = None, clusters: int = 24) -> dict:
+    """P13 blended-document synthesis: clause codes (P1.2, 8.1.2) shared
+    by >=2 graphs fuse into ONE ctx via sameAs + sourceDoc joins, and the
+    cross-document families generate — which-docs (set), hop-through,
+    abstain-after-cutting-the-join. Point it at ONE split's graph dir:
+    fusion across G7 is refused by construction, never by policy."""
+    if not Path(ttl_path).exists():
+        return {"error": f"no such ttl path: {ttl_path}"}
+    argv = ["fuse", ttl_path, "--domain", domain,
+            "--clusters", str(clusters)]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)

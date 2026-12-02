@@ -397,5 +397,120 @@ def test_graph_bridge_all_multivalue_refuses_cleanly(synth, tree, tmp_path):
     code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
                               "--out", str(out)])
     assert code == 0
-    assert stats["templates"] == 0
-    assert stats["preflight_fail"] == []    # skipped, not failed
+    # 2026-12-02 EACH law: the pair is still refused by the ONE. families
+    # (qa/hops/cfkg/abstain stay 0), but the multi-valued pair now HAS A
+    # HOME — exactly one --each template lands, gold = the full set.
+    assert stats["templates"] == 1
+    assert stats["preflight_fail"] == []    # verified, not silently broken
+    rec = json.loads((out / "nl-to-ir" / "allmulti-w0--each.json"
+                      if (out / "nl-to-ir" / "allmulti-w0--each.json").exists()
+                      else out / "nl-to-ir" / "allmulti--each.json").read_text())
+    assert rec["id"].endswith("--each")
+    exp = rec["assert"]["emitted"]
+    assert exp == "{domain.emitted}"
+    got = rec["variants"]["domain"][0]["emitted"]
+    assert [e["args"][0] for e in got] == ["my:c1", "my:c2"]
+
+
+# ── reading discipline + set families (2026-12-02 improvement pass) ────
+
+DIVS = (
+    "@prefix kb: <urn:kb:entity#> .\n"
+    "@prefix kbv: <urn:kb:vocab#> .\n"
+    "kb:div_b kbv:has_member_part kb:sec_1 .\n"
+    "kb:div_b kbv:has_member_part kb:sec_2 .\n"
+    "kb:div_b kbv:has_member_part kb:sec_3 .\n"
+    "kb:sec_1 kbv:heading \"Part one\" .\n"
+    "kb:sec_2 kbv:heading \"Part two\" .\n"
+    "kb:sec_3 kbv:heading \"Part three\" .\n"
+)
+
+
+def test_each_family_lands_full_set(synth, tree, tmp_path):
+    """Multi-valued pairs are the STRUCTURE of law graphs (one division,
+    many parts). The each family templates them; gold = the complete
+    sorted object set via the declared-EVENT EMIT channel."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["preflight_fail"] == []
+    rec = json.loads((out / "nl-to-ir" / "divs--each.json").read_text())
+    entry = rec["variants"]["domain"][0]
+    assert entry["subj"] == "kb:div_b" and entry["pred"] == "kbv:has_member_part"
+    assert [e["args"][0] for e in entry["emitted"]] == \
+        ["kb:sec_1", "kb:sec_2", "kb:sec_3"]          # sorted-state order
+    prog = rec["messages"][2]["content"]
+    assert "EVENT my:found." in prog and "EMIT my:found(my:?v)" in prog
+    assert "PREFIX my:" in rec["messages"][0]["content"]   # ctx declares it
+
+
+def test_decoys_join_ctx_not_gold(synth, tree, tmp_path):
+    """Sibling-window facts enter the ctx (reading past near-twins is the
+    skill) but never the gold entries (subjects stay window-pure)."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "wide.ttl"
+    ttl.write_text("@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+                   + "".join(f"kb:s{i} kbv:p kb:o{i} .\n" for i in range(8))
+                   + "".join(f"kb:t{i} kbv:q kb:u{i} .\n" for i in range(8)))
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--max-facts", "8", "--out", str(out)])
+    assert code == 0 and stats["preflight_fail"] == []
+    qa0 = json.loads((out / "nl-to-ir" / "wide-w0--qa.json").read_text())
+    ctx0 = qa0["messages"][0]["content"]
+    assert any(f"kb:t{i}" in ctx0 for i in range(8))  # decoys joined w0
+    subs = {e["subj"] for e in qa0["variants"]["domain"]}
+    assert all(s.startswith("kb:s") for s in subs)   # gold stayed pure
+
+
+def test_fuse_blends_two_docs(synth, tree, tmp_path):
+    """The P13 blend: clause 5.4 lives in two documents; fusion joins
+    them with sameAs + per-member sourceDoc strings, and the which-docs
+    SET, the hop-through, and the join-cut abstain all gold-verify."""
+    scen, out, tmp = tree
+    src = tmp_path / "graphs"
+    src.mkdir()
+    (src / "iso-a.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://x/rdf-schema#>.\n"
+        "kb:consult rdfs:label \"5.4 worker consultation\" .\n"
+        "kb:consult kbv:requires kb:records .\n")
+    (src / "iso-b.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://x/rdf-schema#>.\n"
+        "kb:participation rdfs:label \"5.4 participation planning\" .\n"
+        "kb:participation kbv:feeds kb:review .\n")
+    code, stats = run(synth, ["fuse", str(src), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["clusters"] == 1 \
+        and stats["preflight_fail"] == []
+    xdocs = json.loads((out / "nl-to-ir" /
+                        "fuse-5-4--xdocs.json").read_text())
+    got = xdocs["assert"]["emitted"]
+    assert sorted(e["args"][0] for e in got) == ["iso-a", "iso-b"]
+    xhop = json.loads((out / "nl-to-ir" /
+                       "fuse-5-4--xhop.json").read_text())
+    assert xhop["assert"]["returned"] == ["k2:participation", "iso-b"]
+    assert (out / "abstain" /
+            "fuse-5-4--xabst.json").exists()
+
+
+def test_dpo_rows_from_counterfactuals(synth, tree, tmp_path):
+    """cfkg edits double as preference fuel: chosen reads the edited
+    graph, rejected pins the pre-edit value (valid IR, zero rows here)."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    dpo = tmp_path / "dpo" / "dpo-tparts.jsonl"
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "tparts",
+                              "--out", str(out), "--dpo-out", str(dpo)])
+    assert code == 0 and dpo.is_file()
+    rows = [json.loads(l) for l in dpo.read_text().splitlines() if l.strip()]
+    assert rows, "counterfactual edits must yield preference rows"
+    for r in rows:
+        assert set(r) == {"id", "messages", "rejected"}
+        assert r["messages"][0] == r["rejected"]["messages"][0]   # same ctx
+        assert r["messages"][1] == r["rejected"]["messages"][1]   # same ask
+        chosen, rejected = r["messages"][-1], r["rejected"]["messages"][-1]
+        assert chosen != rejected and "sec_" in rejected["content"]
