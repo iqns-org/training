@@ -68,6 +68,12 @@ EST_MINUTES = {"merge": 45, "onnx": 20, "int8": 8, "awq": 45,
                # --max-runtime/--max-cost at submit until the
                # per-kind table grows family scaling (known TODO).
                "holdout": 45,
+               # serve-bench-exec (2026-12-02): the exec-A/B profile —
+               # pip+boot+download+2×227 temp-0 chats. MEASURED: 996ed2
+               # 66.1 min (PRO-4000), 97ce14 61.9 min (Ada). NOT the
+               # probe-era "serve-bench" ~10 min median: sizing the
+               # kill threshold on that cap-murdered 9a0e10 mid-run.
+               "serve-bench-exec": 65,
                # serve-bench: pip-of-vllm + engine boot dominate; 45
                # PRIOR per the awq lesson (generous, then calibrate).
                "serve-bench": 45,

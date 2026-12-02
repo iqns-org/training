@@ -428,6 +428,12 @@ def cmd_bench(args):
         argv += ["--no-preflight"]
     if args.no_think:
         argv += ["--no-think"]
+    if args.compare:
+        argv += ["--compare", args.compare[0], args.compare[1]]
+    if args.compare_label:
+        argv += ["--compare-label", args.compare_label]
+    if args.allow_card_mismatch:
+        argv += ["--allow-card-mismatch"]
     raise SystemExit(bench.main(argv))
 
 
@@ -704,6 +710,12 @@ def build_parser():
     s.add_argument("--temperature", type=float, default=None)
     s.add_argument("--record", action="store_true",
                    help="persist scores to the eval-history ledger")
+    s.add_argument("--compare", nargs=2, metavar=("RECEIPT_A", "RECEIPT_B"),
+                   help="paired McNemar comparison of two serve-bench "
+                        "receipts (rows pair by id; cross-card pairs "
+                        "refuse per the ±10%% card-noise law)")
+    s.add_argument("--compare-label", default=None)
+    s.add_argument("--allow-card-mismatch", action="store_true")
     s.add_argument("--run", default="",
                    help="key the recording on an artifact run id")
     s.add_argument("--json", dest="json", help="write rows json here")

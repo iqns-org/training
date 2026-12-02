@@ -684,7 +684,12 @@ def relaunch(run_id: str, *, poll: int = 20, max_runtime: int = 4 * 3600,
                    prov=prov, inst_id=inst.id, put_run=put_run)
             return result
         result["kind"] = kind
-        result["estimate"] = round(budget.estimate(rate_bound, kind), 2)
+        # budget profile rides the row spec (serve-bench-exec law): a
+        # crash-resume must size the kill threshold like the original
+        # submit, not the stale probe-era median
+        bk = (meta.get("budget_kind") or spec.get("budget_kind")
+              or budget_kind(kind)) if is_stage else kind
+        result["estimate"] = round(budget.estimate(rate_bound, bk), 2)
         notify.emit("relaunching", run_id, kind=kind, lane=lane)
         inst, offer = _wave_launch(prov, offers_fn,
                                    name=_pod_name(
@@ -699,7 +704,7 @@ def relaunch(run_id: str, *, poll: int = 20, max_runtime: int = 4 * 3600,
         pod_id = inst.id
         result["instance"] = {"id": inst.id, "gpu": offer.gpu_id,
                               "price_hr": offer.price_hr}
-        mc = (budget.estimate(offer.price_hr or rate_bound, kind) if is_stage
+        mc = (budget.estimate(offer.price_hr or rate_bound, bk) if is_stage
               else (offer.price_hr or 0.0) * max_runtime / 60)
         led.update(run_id, state="provisioning", instance_id=inst.id,
                    base_url=getattr(inst, "base_url", "") or "",
@@ -2171,6 +2176,26 @@ def _lineage_holdout(get_run, run_id: str, depth: int = 5) -> dict | None:
     return None
 
 
+def _bench_ship() -> bool:
+    """Exec-A/B profile predicate (2026-12-02): the bench ships whenever
+    the workstation has BOTH the bench config and the relocatable scorer
+    trio — submit_stage and preflight must agree on this, so it lives
+    once, here."""
+    return ((ROOT / "tmp" / "kb-bench" / "construction.json").is_file()
+            and all((ROOT / rel).is_file() for rel in
+                    ("orchestrator/bench.py", "src/ir-compile.py",
+                     "src/ir-check-scenarios.py", "src/ir-ast-sanity.py")))
+
+
+def budget_kind(kind: str) -> str:
+    """Budget/estimation PROFILE key for a stage kind: serve-bench with
+    the exec bench is ~65 min of work, not the probe-era ~10 min the
+    bare kind's obs median remembers — conflating them cap-murdered
+    9a0e10 (serve-bench-exec law, 2026-12-02)."""
+    return "serve-bench-exec" if kind == "serve-bench" and _bench_ship() \
+        else kind
+
+
 def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                  provider: str = "runpod", max_runtime: int = 3600,
                  max_cost: float | None = None, poll: int = 15,
@@ -2228,8 +2253,18 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
         return {"status": "error", "kind": kind, "from_run": from_run,
                 "base_model": fam_base, "refused": "family-registry",
                 "error": reason}
+    # PROFILE-SCOPED BUDGET KIND (2026-12-02): the exec-A/B bench ships
+    # whenever the workstation bench config + scorer trio exist; that
+    # work profile (~65 min MEASURED, 996ed2/97ce14) dwarfs the
+    # probe-era ~10 min serve-bench obs median, and letting the old
+    # median bind the kill threshold cap-murdered 9a0e10. The ledger
+    # SPEC row carries the profile so crash-resume sizes identically;
+    # the dup-stage identity stays the bare kind (same input+transform).
+    kind_budget = budget_kind(kind)
+    bench_ship = kind == "serve-bench" and _bench_ship()
     led = Ledger(ROOT / "state" / "ledger.db")
     run_id = led.create("stage", {"kind": kind, "from_run": from_run,
+                                  "budget_kind": kind_budget,
                                   "leg": leg,
                                   "base_model": (base_model or "").strip()
                                   or fam_base,
@@ -2271,7 +2306,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                         "refused": "dup-stage", "dup_of": r["run_id"]}
     if on_run_id:
         on_run_id(run_id)
-    result = {"run_id": run_id, "kind": kind, "from_run": from_run}
+    result = {"run_id": run_id, "kind": kind_budget, "from_run": from_run}
     pod_id = ""
 
     if provider == "local":
@@ -2464,7 +2499,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                 "ir-compile.py": ROOT / "src" / "ir-compile.py",
                 "ir-check-scenarios.py": ROOT / "src" / "ir-check-scenarios.py",
                 "ir-ast-sanity.py": ROOT / "src" / "ir-ast-sanity.py"}
-        if bench_cfg.is_file() and all(f.is_file() for f in trio.values()):
+        if bench_ship:
             ab = base_model or _recipe_base_from_row(from_run, leg) or ""
             if not ab:
                 err = ("serve-bench with bench.json needs a base model — "
@@ -2482,7 +2517,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                                "sha256": hashlib.sha256(data).hexdigest()})
             cmd += (f" --bench /work/inputs/bench.json"
                     f" --base {shlex.quote(base_model)}")
-        elif bench_cfg.is_file():
+        elif bench_cfg.is_file() and not bench_ship:
             print("stage: bench.json present but scorer trio incomplete"
                   " — shipping legacy probes", file=sys.stderr)
     if spec.get("prelude"):
@@ -2533,7 +2568,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
         # kill threshold tightens to the card ACTUALLY launched unless
         # an explicit max_cost says otherwise. No magic numbers anywhere.
         rate_bound = 0.0 if provider == "local" else ceiling
-        est = budget.estimate(rate_bound, kind)
+        est = budget.estimate(rate_bound, kind_budget)
         result["estimate"] = round(est, 2)
         why = budget.aggregate_gate(
             [r.get("est_cost") or 0.0 for r in led.list()
@@ -2698,7 +2733,8 @@ def preflight(kind: str = "train", *, provider: str = "runpod",
         best = min((o.price_hr for o in all_ if o.price_hr), default=None)
     out["ceiling_hr"] = ceiling
     out["assumed"] = assumed
-    out["est_basis"] = budget.est_basis(kind if is_stage else "train")
+    out["est_basis"] = budget.est_basis(
+        budget_kind(kind) if is_stage else "train")
     out["candidates"] = [{"gpu": o.gpu_id, "price_hr": o.price_hr,
                           "vram_gb": o.vram_gb} for o in offers[:5]]
     if not offers:

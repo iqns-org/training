@@ -43,6 +43,7 @@ computed over the whole repeat group, not the first sample only.
 from __future__ import annotations
 
 import csv
+import math
 import json
 import re
 import statistics
@@ -592,6 +593,85 @@ def table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def wilson_ci(passes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for a binomial rate. With n=40 per bucket a
+    70% observed rate spans ~54-82% — the CI is the honest headline,
+    never the point estimate alone."""
+    if n == 0:
+        return (0.0, 1.0)
+    p = passes / n
+    den = 1 + z * z / n
+    ctr = (p + z * z / (2 * n)) / den
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return (round(max(0.0, ctr - half), 4), round(min(1.0, ctr + half), 4))
+
+
+def mcnemar_exact(a_pass: set, b_pass: set, ids) -> dict:
+    """The PAIRED test for two bench receipts: only DISCORDANT rows
+    (a-pass/b-fail vs a-fail/b-pass) carry evidence of a shift — two
+    noisy per-bucket percentages are not a paired comparison, this is.
+    Exact binomial on the smaller discordant count (math.comb, stdlib:
+    no scipy on the lane)."""
+    a_only = sum(1 for i in ids if i in a_pass and i not in b_pass)
+    b_only = sum(1 for i in ids if i not in a_pass and i in b_pass)
+    n = a_only + b_only
+    if n == 0:
+        return {"a_only": 0, "b_only": 0, "p": 1.0}
+    tail = sum(math.comb(n, k)
+               for k in range(min(a_only, b_only) + 1)) / 2 ** n
+    return {"a_only": a_only, "b_only": b_only,
+            "p": round(min(1.0, 2 * tail), 4)}
+
+
+def compare_receipts(a: dict, b: dict, label: str = "adapter",
+                     allow_card_mismatch: bool = False) -> dict:
+    """Paired exec-bench comparison of two serve_bench receipts (the
+    v1-vs-v2 seam). Rows pair BY ID — identical eval bytes is the whole
+    point — and the shift claim is McNemar, not rate arithmetic.
+    CARD-FINGERPRINT LAW (2026-12-02): temp-0 seed-7 outputs drift
+    ~±10% across card families (996ed2 abstain 52.5% on a PRO-4000 vs
+    97ce14 42.5% on an Ada, identical requests), so a cross-card pair
+    REFUSES unless explicitly allowed. Unknown/legacy cards (no gpu
+    field) pass with a warning field, never silently."""
+    card_a, card_b = a.get("gpu", ""), b.get("gpu", "")
+    if card_a and card_b and card_a != card_b and not allow_card_mismatch:
+        raise ValueError(f"card mismatch {card_a!r} vs {card_b!r}: pair on "
+                         "the same card family or pass --allow-card-mismatch "
+                         "(temp-0 seed-7 drifts ~±10% across families)")
+    ra = a["bench"][label]["rows"]
+    rb = b["bench"][label]["rows"]
+    ia = {r["id"]: r for r in ra}
+    ib = {r["id"]: r for r in rb}
+    shared = sorted(set(ia) & set(ib))
+    per: dict = {}
+    for i in shared:
+        bucket = ia[i].get("bucket") or i.rsplit("-", 1)[0]
+        cell = per.setdefault(bucket, {"a": set(), "b": set(), "ids": []})
+        cell["ids"].append(i)
+        if ia[i]["verdict"] == "PASS":
+            cell["a"].add(i)
+        if ib[i]["verdict"] == "PASS":
+            cell["b"].add(i)
+    out = {"a_gpu": card_a, "b_gpu": card_b, "label": label,
+           "paired_rows": len(shared), "per_bucket": {}}
+    for bucket, cell in sorted(per.items()):
+        ids = cell["ids"]
+        na, nb = len(cell["a"]), len(cell["b"])
+        out["per_bucket"][bucket] = {
+            "n": len(ids), "a_pass": na, "b_pass": nb,
+            "a_rate": round(na / len(ids), 3),
+            "b_rate": round(nb / len(ids), 3),
+            "a_ci95": wilson_ci(na, len(ids)),
+            "b_ci95": wilson_ci(nb, len(ids)),
+            "mcnemar": mcnemar_exact(cell["a"], cell["b"], ids)}
+    a_all = {i for i in shared if ia[i]["verdict"] == "PASS"}
+    b_all = {i for i in shared if ib[i]["verdict"] == "PASS"}
+    out["overall"] = {"a_pass": len(a_all), "b_pass": len(b_all),
+                      "n": len(shared),
+                      "mcnemar": mcnemar_exact(a_all, b_all, shared)}
+    return out
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="qtrain bench")
@@ -620,7 +700,29 @@ def main(argv=None) -> int:
     ap.add_argument("--run", default="",
                     help="artifact run_id to key the recording on "
                          "(implies --record)")
+    ap.add_argument("--compare", nargs=2, metavar=("RECEIPT_A", "RECEIPT_B"),
+                    help="paired McNemar comparison of two serve-bench "
+                         "receipts (identical eval bytes; rows pair by "
+                         "id). Cross-card pairs REFUSE — the ±10%% "
+                         "card-noise law — unless --allow-card-mismatch")
+    ap.add_argument("--compare-label", default="adapter",
+                    help="which served label inside each receipt to "
+                         "pair on (base|adapter)")
+    ap.add_argument("--allow-card-mismatch", action="store_true",
+                    help="compare across card families knowingly")
     args = ap.parse_args(argv)
+
+    if args.compare:                      # pure-local mode: no endpoint
+        a = json.loads(open(args.compare[0]).read())
+        b = json.loads(open(args.compare[1]).read())
+        try:
+            print(json.dumps(compare_receipts(
+                a, b, args.compare_label, args.allow_card_mismatch),
+                indent=1))
+        except ValueError as e:
+            print(f"compare refused: {e}", file=sys.stderr)
+            return 2
+        return 0
 
     config: dict = {}
     if args.config:

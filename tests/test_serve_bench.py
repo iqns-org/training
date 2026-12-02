@@ -112,3 +112,61 @@ def test_bench_mode_transport_error_is_other(sb, bench_cfg, monkeypatch):
     out = sb._run_bench("http://fake", args)
     assert out["base"]["overall"]["other"] == 2
     assert out["base"]["overall"]["pass"] == 0
+
+
+# ---- 996ed2-class guards: engine faults die LOUD, never as '?' data ----
+
+
+def test_gold_audit_refuses_before_any_model_call(sb, bench_cfg, monkeypatch):
+    cfg = json.loads(bench_cfg.read_text())
+    cfg["questions"][0]["gold"] = "GARBAGE {{{ not ir . ."   # broken row
+    f = bench_cfg.parent / "broken.json"
+    f.write_text(json.dumps(cfg))
+
+    def no_post(*a, **k):
+        raise AssertionError("model called despite a failing gold audit")
+    monkeypatch.setattr(sb, "post", no_post)
+    args = Namespace(bench=str(f), served="base-model",
+                     adapter_name="adapt", bench_per=0)
+    with pytest.raises(RuntimeError, match="gold self-audit"):
+        sb._run_bench("http://fake", args)
+
+
+def test_flood_counts_silent_faults_not_transport(sb):
+    out = {"adapter": {"rows": [
+        {"verdict": "?"},                        # silent grader fault
+        {"verdict": "FAIL"},                     # honest measurement
+        {"verdict": "other", "error": "boom"},   # honest transport fault
+    ]}}
+    assert sb._flood_counts(out) == 1
+
+
+def test_gpu_name_never_raises(sb):
+    # a pod without nvidia-smi degrades to "" (compare warns, never
+    # blocks) — the receipt probe itself must never crash the stage
+    assert isinstance(sb._gpu_name(), str)
+
+
+def test_run_bench_flood_backstop(sb, bench_cfg, monkeypatch):
+    # audit passes (golds valid) but the ENGINE drifts mid-run: score
+    # turns '?' AFTER the audit window — the backstop must turn that
+    # into a stage death, not a gate-passing receipt of fiction
+    args = Namespace(bench=str(bench_cfg), served="base-model",
+                     adapter_name="adapt", bench_per=0)
+    monkeypatch.setattr(sb, "post", lambda *a, **k: {
+        "choices": [{"message": {"content": GOLD}}]})
+    sys.modules.pop("bench", None)
+    import bench as real
+    real_score = real.score
+    audit_calls = sum(1 for q in json.loads(bench_cfg.read_text())["questions"]
+                      if q.get("check", "exec") == "exec")
+    calls = {"n": 0}
+
+    def flaky(check, text, q=None):
+        calls["n"] += 1
+        if calls["n"] <= audit_calls:      # audit window: honest
+            return real_score(check, text, q)
+        return "?"                          # engine drift mid-run
+    monkeypatch.setattr(real, "score", flaky)
+    with pytest.raises(RuntimeError, match="ungradeable"):
+        sb._run_bench("http://fake", args)

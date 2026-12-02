@@ -100,6 +100,51 @@ def _import_scorer():
                       "bug, never pretend a score")
 
 
+def _gpu_name() -> str:
+    """Card fingerprint IN the receipt (paired-comparison law): temp-0
+    seed-7 answers drift ~±10% across card families (996ed2 abstain
+    52.5% on a PRO-4000 vs 97ce14 42.5% on an Ada — identical
+    requests), so a verdict is only comparable to one from the SAME
+    family. Best-effort: an empty name degrades compare to a warning,
+    never to a block of legacy receipts."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name",
+                              "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=15)
+        return out.stdout.strip().splitlines()[0] if out.returncode == 0 \
+            else ""
+    except Exception:                                    # noqa: BLE001
+        return ""
+
+
+def _gold_audit(benchmod, questions: list) -> list:
+    """Grade every exec row against ITS OWN gold BEFORE any model call.
+    A relocated/broken engine or a malformed row fails here, at zero
+    GPU cost — not later as a '?'-flood that still writes the gate
+    file (996ed2 law: the stage that graded 187 rows as '?' PASSED
+    its gate). Returns bad-row descriptions; empty means grade-ready."""
+    bad = []
+    for q in questions:
+        if q.get("check", "exec") != "exec" or not q.get("gold"):
+            continue
+        try:
+            v = benchmod.score("exec", q["gold"], q)
+        except Exception as e:                           # noqa: BLE001
+            bad.append(f"{q['id']}: {type(e).__name__} {e}")
+            continue
+        if v != "PASS":
+            bad.append(f"{q['id']}: audit verdict {v!r}")
+    return bad
+
+
+def _flood_counts(out: dict) -> int:
+    """Silent grader faults = rows verdicted neither PASS nor FAIL and
+    carrying NO transport error — the exact 996ed2 signature. Transport
+    errors are honest measurements of a live fault, counted elsewhere."""
+    return sum(1 for d in out.values() for r in d["rows"]
+               if r["verdict"] not in ("PASS", "FAIL") and "error" not in r)
+
+
 def _run_bench(api_base: str, args) -> dict:
     """Exec-tier A/B: the shipped bench (227 construction questions,
     ctx + gold IR per row) runs against BOTH served names on the one
@@ -112,6 +157,13 @@ def _run_bench(api_base: str, args) -> dict:
     packaging seam, not the knowledge."""
     benchmod = _import_scorer()
     cfg = json.loads(open(args.bench).read())
+    bad = _gold_audit(benchmod, cfg["questions"])
+    if bad:
+        # dies BEFORE the gate file: an engine that cannot reproduce its
+        # own golds has no business measuring a model
+        raise RuntimeError(f"gold self-audit FAILED on {len(bad)} row(s) "
+                           f"(engine/row fault, NOT a model result; "
+                           f"first 3: {bad[:3]})")
     out = {}
     for name, label in ((args.served, "base"), (args.adapter_name, "adapter")):
         per, rows = {}, []
@@ -144,6 +196,14 @@ def _run_bench(api_base: str, args) -> dict:
         tot = {k: sum(c[k] for c in per.values())
                for k in ("pass", "fail", "other", "n")}
         out[label] = {"per_bucket": per, "overall": tot, "rows": rows}
+    silent = _flood_counts(out)
+    if silent:
+        # backstop for faults the audit cannot see (engine drifts
+        # MID-run): a '?'-flood must die at the gate, never gate-pass
+        # as data
+        raise RuntimeError(f"bench produced {silent} ungradeable rows "
+                           "(no verdict, no transport error) — scorer/"
+                           "environment fault, not a model number")
     return out
 
 
@@ -243,7 +303,7 @@ def main() -> int:
            "--gpu-memory-utilization", str(args.gpu_util),
            "--enforce-eager"]
     log_path = "/work/vllm.log"
-    result = {"cmd": cmd[2:], "model": model_arg,
+    result = {"cmd": cmd[2:], "model": model_arg, "gpu": _gpu_name(),
               "summary": model_summary(args.input), "rows": []}
 
     with open(log_path, "wb") as logf:

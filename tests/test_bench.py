@@ -226,3 +226,61 @@ def test_exec_lint():
 def test_extract_program():
     assert bench.extract_program("Sure:\n```\n" + GOLD + "\n```hope that helps") == GOLD
     assert bench.extract_program("no program here") == ""
+
+
+# ---- paired-receipt comparison (serve-bench v1-vs-v2 seam) ----
+
+
+def _rcpt(gpu, verdicts, label="adapter"):
+    return {"gpu": gpu, "bench": {label: {"rows": [
+        {"id": f"graph-qa-{i}", "bucket": "graph-qa", "verdict": v}
+        for i, v in enumerate(verdicts)]}}}
+
+
+def test_wilson_ci_bounds():
+    lo, hi = bench.wilson_ci(28, 40)          # v1 graph-qa: 70%
+    assert lo < 0.7 < hi and lo > 0.5 and hi < 0.9
+    assert bench.wilson_ci(0, 0) == (0.0, 1.0)  # vacuous n=0 never claims
+
+
+def test_mcnemar_exact_known_value():
+    # 5 discordant one-directional => exact two-sided p = 2*(1/32)
+    a_pass = {"x0", "x1", "x2", "x3", "x4"}
+    ids = [f"x{i}" for i in range(10)]
+    st = bench.mcnemar_exact(a_pass, set(), ids)
+    assert st == {"a_only": 5, "b_only": 0, "p": 0.0625}
+
+
+def test_mcnemar_all_concordant_is_neutral():
+    same = {"a", "b"}
+    st = bench.mcnemar_exact(same, same, ["a", "b", "c"])
+    assert st["p"] == 1.0 and st["a_only"] == 0 and st["b_only"] == 0
+
+
+def test_compare_pairs_by_id_and_detects_shift():
+    a = _rcpt("RTX PRO 4000", ["PASS"] * 5 + ["FAIL"] * 5)
+    b = _rcpt("RTX PRO 4000", ["FAIL"] * 5 + ["PASS"] * 5)
+    out = bench.compare_receipts(a, b)
+    assert out["paired_rows"] == 10
+    qa = out["per_bucket"]["graph-qa"]
+    assert qa["a_pass"] == 5 and qa["b_pass"] == 5
+    # perfectly swapped: 10 discordant, McNemar finds NO shift
+    assert qa["mcnemar"]["p"] == 1.0
+
+
+def test_compare_refuses_cross_card_without_flag():
+    a = _rcpt("NVIDIA RTX PRO 4000 Blackwell", ["PASS", "FAIL"])
+    b = _rcpt("NVIDIA RTX 2000 Ada Generation", ["PASS", "PASS"])
+    import pytest
+    with pytest.raises(ValueError, match="card mismatch"):
+        bench.compare_receipts(a, b)
+    out = bench.compare_receipts(a, b, allow_card_mismatch=True)
+    assert out["overall"]["a_pass"] == 1 and out["overall"]["b_pass"] == 2
+
+
+def test_compare_legacy_receipts_without_gpu_pass():
+    # 996ed2-era files carry no gpu field: a warning-shaped pass, never
+    # a block (compare must grade history, not just future runs)
+    a, b = _rcpt("", ["PASS", "FAIL"]), _rcpt("", ["PASS", "FAIL"])
+    out = bench.compare_receipts(a, b)
+    assert out["overall"]["a_pass"] == 1

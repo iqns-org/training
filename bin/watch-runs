@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Detached reconcile watcher with PIDFILE discipline.
+
+The 2026-12-02 law this encodes: pattern-kills (pkill -f) self-matched
+the launching shell THREE times in one session — a watcher is found and
+stopped by its pidfile, NEVER by grepping argv patterns.
+
+usage:
+    bin/watch-runs NAME RUN_ID [RUN_ID ...]   start (clean restart)
+    bin/watch-runs --stop NAME                stop via pidfile
+"""
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / "state"
+TERMINAL = ("done", "failed", "verified", "gone")
+
+
+def pidfile(name: str) -> Path:
+    return STATE / f"watch-{name}.pid"
+
+
+def stop(name: str) -> int:
+    pf = pidfile(name)
+    if not pf.is_file():
+        print(f"no pidfile for watcher '{name}'")
+        return 1
+    pid = int(pf.read_text().strip())
+    try:
+        os.kill(pid, signal.SIGTERM)
+        print(f"stopped watcher '{name}' pid {pid}")
+    except ProcessLookupError:
+        print(f"watcher '{name}' pid {pid} already gone")
+    pf.unlink(missing_ok=True)
+    return 0
+
+
+def row_state(run: str) -> str:
+    try:
+        c = sqlite3.connect(STATE / "ledger.db")
+        r = c.execute("select state from runs where run_id=?",
+                      (run,)).fetchone()
+        c.close()
+        return r[0] if r else "gone"
+    except sqlite3.Error:
+        return "?"
+
+
+def loop(name: str, runs: list) -> None:
+    """Sequentially reconcile each run to terminal state (reconcile is
+    idempotent; the submit shells may already watch them — this is the
+    crash-insurance layer, so double-reconcile is harmless)."""
+    pidfile(name).write_text(str(os.getpid()))
+    while runs:
+        run = runs[0]
+        st = row_state(run)
+        if st in TERMINAL:
+            print(time.strftime("%FT%z"), run, f"terminal={st}", flush=True)
+            runs.pop(0)
+            continue
+        try:
+            subprocess.run(
+                [str(ROOT / ".venv" / "bin" / "qtrain"), "reconcile",
+                 "--run-id", run, "--poll", "120"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=3000, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        time.sleep(90)
+    pidfile(name).unlink(missing_ok=True)
+
+
+def main(argv: list) -> int:
+    if argv and argv[0] == "--stop":
+        return stop(argv[1])
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    name, runs = argv[0], argv[1:]
+    stop(name)  # idempotent restart via pidfile — never pattern kills
+    log = STATE / f"watch-{name}.log"
+    with open(log, "a") as fh:
+        proc = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--loop",
+             name, *runs],
+            stdout=fh, stderr=fh, stdin=subprocess.DEVNULL,
+            start_new_session=True)
+    print(f"watcher '{name}' pid {proc.pid} -> state/{log.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--loop":
+        loop(sys.argv[2], list(sys.argv[3:]))
+        sys.exit(0)
+    sys.exit(main(sys.argv[1:]))
