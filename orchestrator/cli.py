@@ -134,7 +134,8 @@ def cmd_stage(args):
         provider=args.provider, dry=args.dry, max_runtime=args.max_runtime,
         max_cost=args.max_cost, max_price_hr=args.max_price,
         max_wait=args.wait, fresh_holdout=args.fresh_holdout,
-        score_base=args.score_base, leg=args.leg)
+        score_base=args.score_base, leg=args.leg,
+        retrain=args.retrain)
     _print(res)
     raise SystemExit(0 if res.get("status") in ("succeeded", None)
                      and not res.get("error") else 1)
@@ -598,6 +599,12 @@ def build_parser():
                    help="holdout kind only: in the SAME pod, also score "
                         "the bare base model — the trend pair from one "
                         "run on identical bytes")
+    s.add_argument("--retrain", action="store_true",
+                   help="bypass the dup-stage law (9dfe05/7060c3) on "
+                        "purpose — e.g. re-running a kind whose SCRIPT "
+                        "changed on identical artifacts; the law counts "
+                        "BILLED rows only, so a terminal prior run "
+                        "never needs this")
     s.add_argument("--fresh-holdout", action="store_true",
                    help="holdout kind only: re-run the CURRENT bucketing "
                         "law on the lineage's domain corpus and score "
