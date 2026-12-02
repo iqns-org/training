@@ -2273,9 +2273,23 @@ is documented in `docs/UI.md`.
   raw signer's complete trips the gateway's WEAK ETags (InvalidPart)
   but boto3's transfer manager handles them. So vol_put_file = boto3
   multipart upload_file (path, not bytes — streamed from disk per
-  (ba)), verdict = vol_size equality; the four restore-first tars
-  ride that path in a background job, each local copy pruned only
-  after the lane bytes are confirmed.
+  (ba)), verdict = vol_size equality. The four restore-first tars
+  rode that exact job and ALL FOUR died on the next, real wall:
+  QuotaExceeded — "storage quota exceeded; increase your network
+  volume size" (lane measured: 860 keys, 18.97 GB, against a ~20 GB
+  volume). That retro-fixes the (ay) mystery: the no-op-era tars were
+  probably never GC'd — a quota-full volume makes the agent's
+  MOUNT-WRITE of a 1.2 GB tar fail while the KB-scale manifest still
+  lands, so "done + artifact_uri + lane-404" is a quota signature, not
+  a purge. Consequences, recorded where they bite: (a) the four tars
+  stay local-only sole copies, KEEP — exactly the fail-closed verdict
+  vol_put_file exists to enforce; (b) restoring them requires lane
+  headroom first, and the top lane consumers (267033 = 7.58 GB,
+  60468c = 2.59 GB — Dec-01 serving-lane evidence) make freeing quota
+  THEIR lane's call, not a silent prune; (c) every future submit to
+  this volume inherits the same silent-truncation hazard until either
+  the volume grows or qtrain gains a lane-quota preflight (queued
+  follow-up, sibling of the artifact preflight in 3df5bb6).
   storage helpers: vol_size (HEAD content-length — the size question
   NEVER buys a body download, (ba)), vol_put_file (boto3 multipart,
   path-in/streamed, verdict = vol_size equality — a lying HEAD keeps

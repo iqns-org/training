@@ -316,22 +316,23 @@ def vol_head(key: str) -> int:
 
 
 def vol_size(key: str) -> int | None:
-    """Content-Length via HEAD — None if absent or unreadable. The size
-    question NEVER justifies a body download: (ba) records a dev probe
-    that vol_get()ed a 1.6 GB merge tar to print its length and fed an
-    OOM-pressured machine. Existence -> vol_head, size -> vol_size,
-    content -> explicit read with a cap."""
+    """Content-Length via HEAD — None if absent/unreadable. (ba)/(bc):
+    existence never buys a body download, and the durable verdict on a
+    restore is SIZE, not just status. Measured 2026-12-02: the raw
+    header-signed HEAD through the Cloudflare front returns a bare
+    status with NO content-length header — so size rides boto3's
+    head_object (which the gateway answers with headers), and
+    vol_head keeps the cheap raw path for status checks."""
     c = vol_cfg()
     if not c:
         return None
-    r = s3_request("HEAD", c["endpoint"], c["region"], c["key"], c["secret"],
-                   f"/{c['bucket']}/{key}")
-    if r.status_code != 200:
-        return None
     try:
-        return int(r.headers.get("content-length", ""))
-    except (TypeError, ValueError):
+        s3 = s3_client()
+        return int(s3.head_object(Bucket=c["bucket"],
+                                  Key=key)["ContentLength"])
+    except Exception:                                  # noqa: BLE001
         return None
+
 
 
 def s3_client():
@@ -357,7 +358,10 @@ def vol_put_file(key: str, path) -> bool:
     gateway's weak ETags, boto3's transfer manager does not). Streams
     from disk in chunks (no body ever in RAM), then CONFIRMS via
     vol_size: a 200 whose content-length disagrees is a FAILED restore
-    — the caller keeps its only local copy."""
+    — the caller keeps its only local copy. (2026-12-02 live: all four
+    no-op-era restores failed QuotaExceeded — the VOLUME itself is the
+    ceiling (18.97/20 GB); the audit verb's restore_first class needs
+    lane headroom before it is actionable.)"""
     c = vol_cfg()
     if not c:
         raise StorageError("volume lane not configured")
