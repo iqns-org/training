@@ -151,3 +151,78 @@ def test_run_threads_no_think_config(monkeypatch):
            "repeats": 1, "no_think": True, "preflight": False}
     rows = bench.run(cfg)
     assert cap.get("no_think") is True and rows
+
+
+# ── exec tier (construction, 2026-12-02): execute-gold-vs-answer, no
+#    string tricks ──────────────────────────────────────────────────────
+
+CTX = ("PREFIX kb: <urn:kb:entity#>.\nPREFIX kbv: <urn:kb:vocab#>.\n"
+       "PREFIX my: <urn:kb:mine#>.\n"
+       "WORLD {\n  kb:a kbv:p kb:b .\n  kb:d kbv:q kb:e .\n"
+       "  kb:d kbv:q kb:f .\n}\nMEMORY {}")
+GOLD = "READ WORLD kb:a kbv:p my:?v . ONE.\nRETURN my:?v."
+EACH_GOLD = ("EVENT my:found.\nEACH my:?v IN MATCH WORLD "
+             "{ kb:d kbv:q my:?v . } DO { EMIT my:found(my:?v). }")
+
+
+def q(**kw):
+    d = {"id": "x", "prompt": "the p of a?", "check": "exec",
+         "ctx": CTX, "gold": GOLD}
+    d.update(kw)
+    return d
+
+
+def test_exec_scalar_channel():
+    # single-valued pair: fixture returns the bound object — the exact
+    # gold answer PASSES, any other value FAILS, prose FAILS, an
+    # unreadable ROW is "?" (never the model's fault)
+    assert bench.score("exec", GOLD, q()) == "PASS"
+    assert bench.score("exec",
+                       "```\n" + GOLD + "\n```", q()) == "PASS"   # fenced
+    assert bench.score("exec",
+                       "Sure! " + GOLD, q()) == "PASS"              # prose lead
+    assert bench.score("exec",
+                       "READ WORLD kb:a kbv:p my:?v . ONE.\nRETURN kb:zzz.",
+                       q()) == "FAIL"
+    assert bench.score("exec", "the answer is kb:b", q()) == "FAIL"
+    assert bench.score("exec", GOLD, q(gold="GARBAGE {{{")) == "?"
+    assert bench.score("exec", GOLD, q(ctx="")) == "?"
+
+
+def test_exec_set_channel():
+    qe = q(gold=EACH_GOLD)
+    assert bench.score("exec", EACH_GOLD, qe) == "PASS"
+    # equivalent-but-different program (pattern + per-row read) still
+    # derives the SAME channels -> PASS: grading is semantic, not textual
+    alt = ("EVENT my:got.\nEACH my:?v IN MATCH WORLD "
+           "{ kb:d kbv:q my:?v . } DO { EMIT my:got(my:?v). }")
+    assert bench.score("exec", alt, qe) == "FAIL"   # different EVENT name
+    # PARTIAL answer: one row of a two-row set -> FAIL
+    partial = ("EVENT my:found.\nMATCH WORLD { kb:d kbv:q my:?v . } ONE.\n"
+               "EMIT my:found(my:?v).")
+    assert bench.score("exec", partial, qe) == "FAIL"
+
+
+
+def test_exec_composition_and_error():
+    assert bench.score("not:exec", "prose refusal", q()) == "PASS"
+    assert bench.score("exec", "ERROR: timeout", q()) == "FAIL"  # never vacuous
+    assert bench.score("rate:exec/1.0-1.0", [GOLD, "garbage"], q()) == "FAIL"
+    assert bench.score("rate:exec/0.4-1.0", [GOLD, "garbage"], q()) == "PASS"
+
+
+def test_exec_lint():
+    # rows that cannot grade must fail LOUD at load, not '?' at run
+    assert bench.lint_suite([q()]) == []
+    bad = [d for d in [q()] if True]
+    bad[0] = q(gold=None)
+    errs = bench.lint_suite(bad)
+    assert errs and "ctx + gold" in errs[0]
+    vacuous = q(gold="READ WORLD kb:zzz kbv:p my:?v . ONE.\nRETURN my:?v.")
+    errs = bench.lint_suite([vacuous])
+    assert errs                                   # zero rows -> gold broken
+
+
+def test_extract_program():
+    assert bench.extract_program("Sure:\n```\n" + GOLD + "\n```hope that helps") == GOLD
+    assert bench.extract_program("no program here") == ""

@@ -20,6 +20,19 @@ dimension is overridable via --config:
 
 check grammar (R13 — the bench IS the oracle harness, docs/ORACLES.md):
   contains:SUBSTR | regex:PATTERN | one_of:a,b | json | none
+  exec                   — GRAPH EXECUTION tier (construction lane, 2026-12-02):
+                           the question carries "ctx" (the WORLD block) and
+                           "gold" (the reference IR program). The answer is
+                           parsed and EXECUTED against the same closed-world
+                           fixture; PASS iff every result channel matches the
+                           gold execution (returned / emitted / graph deltas).
+                           This is the strict oracle: string tricks can pass
+                           regex: on a knowledge question, NOTHING passes
+                           exec: without actually deriving the answer.
+                           Requires the question to set ctx+gold; the runner
+                           sends ctx in the SAME assistant-first shape the
+                           training rows carry (serving format == training
+                           format, or the number measures the seam).
   not:<check>              — negation (composition)
   rate:<check>/<lo>-<hi>   — fraction of REPEATS passing <check> must
                              land in [lo,hi] (behavioural dials: bleed
@@ -134,14 +147,21 @@ def _short(e: Exception) -> str:
 
 def chat_stream(url: str, model: str, prompt: str, *, max_tokens: int,
                 temperature: float, seed: int | None,
-                timeout: float, no_think: bool = False) -> tuple[str, float, float, float]:
+                timeout: float, no_think: bool = False,
+                ctx: str | None = None) -> tuple[str, float, float, float]:
     """Returns (text, wall_s, ttft_s, tok_per_s) using the SSE stream.
     no_think (probe-verified on BOTH engines, 2026-11-30): hybrid
     thinkers (Qwen3.5) otherwise fill `reasoning_content` and return
     EMPTY `content` — a tier-1 instrument must not grade the silent
-    budget-starved variant of that as a model FAIL."""
+    budget-starved variant of that as a model FAIL.
+    ctx (exec tier): the WORLD block is sent as a LEADING ASSISTANT
+    turn — byte-for-byte the shape the training rows carry (assistant
+    ctx, user ask). A bench that chats user-only would grade a format
+    the model was never trained in and blame the model for the seam."""
+    messages = ([{"role": "assistant", "content": ctx}] if ctx else [])
+    messages.append({"role": "user", "content": prompt})
     body = {"model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "max_tokens": max_tokens, "temperature": temperature,
             "stream": True}
     if no_think:
@@ -183,16 +203,129 @@ def chat_stream(url: str, model: str, prompt: str, *, max_tokens: int,
     return "".join(parts), wall, (ttft or wall), tps
 
 
-def _primitive(check: str, text: str) -> str:
-    """Single-sample oracle primitives (R13). Composed by score()."""
+import pathlib
+
+_ENGINE = None
+
+
+def _engine():
+    """Lazy load of the closed-world IR engine (src/ir-compile.py +
+    src/ir-check-scenarios.py — the SAME fixture that gold-verifies
+    every training row at bundle time). An exec-tier verdict computed
+    by an interpreter other than the one that minted the golds would
+    measure the seam, not the model."""
+    global _ENGINE
+    if _ENGINE is None:
+        import importlib.machinery
+        import importlib.util
+        root = pathlib.Path(__file__).resolve().parents[1] / "src"
+
+        def _load(name, fn):
+            path = root / fn
+            spec = importlib.util.spec_from_file_location(
+                name, str(path),
+                loader=importlib.machinery.SourceFileLoader(name, str(path)))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m
+        _ENGINE = (_load("bench_ir", "ir-compile.py"),
+                   _load("bench_chk", "ir-check-scenarios.py"))
+    return _ENGINE
+
+
+_STMT_START = re.compile(
+    r"^(EVENT|TYPE|CAPABILITY|READ|MATCH|BIND|WRITE|DELETE|EACH|IF|RETURN"
+    r"|CALL|EMIT|ASK|GOAL|ASSERT)\b", re.M)
+
+
+def extract_program(text: str) -> str:
+    """Model answer -> candidate IR program. Markdown fences stripped,
+    leading prose cut at the first statement keyword (CASED — chatter
+    rarely spells READ/RETURN in caps), then the TAIL is settled by the
+    parser itself: try the full remainder, else shrink dot-by-dot until
+    it parses. (First-then-last-dot heuristics died on real golds: a
+    'Sure! READ...' lead has RETURN line-started on line 2, and EACH
+    bodies end '...my:?v). }' — cutting at the last dot drops the brace.)
+    Packaging is generous; semantics stay zero-tolerant: what survives
+    gets EXECUTED, and anything that fails to parse or execute scores
+    as the wrong answer."""
+    irmod, _chk = _engine()
+    t = text.strip()
+    f = re.search(r"```(?:[a-zA-Z]+)?\n(.*?)```", t, re.S)
+    if f:
+        t = f.group(1).strip()
+    anywhere = re.search(
+        r"\b(?:EVENT|TYPE|CAPABILITY|READ|MATCH|BIND|WRITE|DELETE|EACH"
+        r"|IF|RETURN|CALL|EMIT|ASK|GOAL|ASSERT)\b", t)
+    start = _STMT_START.search(t)
+    for m in (anywhere, start):                  # ANYWHERE first: a
+        if not m:                                # line-start RETURN can
+            continue                             # hide a prose-lead READ
+        cand_full = t[m.start():]
+        dots = [i for i, c in enumerate(cand_full) if c == "."][-40:]
+        for cut in [len(cand_full)] + dots[::-1]:
+            cand = cand_full[:cut]
+            try:
+                irmod.parse(cand)
+                return cand
+            except Exception:                    # noqa: BLE001 — shrink on
+                continue
+    return ""
+
+
+def _channels(ctx: str, program: str) -> dict:
+    """Execute program against ctx on a FRESH fixture; returns the
+    full run() delta. Raises on parse/execute — caller decides whose
+    fault that is (broken row '?' vs broken answer 'FAIL')."""
+    irmod, _chkmod = _engine()
+    _chk = _chkmod
+    doc = irmod.parse(ctx + "\n" + program)
+    return _chk.Fixture().run(doc)
+
+
+def _exec_primitive(text: str, q: dict) -> str:
+    ctx, gold = q.get("ctx"), q.get("gold")
+    if not ctx or not gold:
+        return "?"
+    try:
+        want = _channels(ctx, gold)
+    except Exception:                          # noqa: BLE001
+        return "?"                             # the ROW is broken
+    prog = extract_program(text)
+    if not prog:
+        return "FAIL"                          # no program in the answer
+    try:
+        got = _channels(ctx, prog)
+    except Exception:                          # noqa: BLE001
+        return "FAIL"                          # unparseable / underivable
+    # equality mirrors check_record's law: emitted + graph deltas compare
+    # sorted-by-repr (row order is ctx-order); returned compares EXACTLY
+    # (hop-ladder pairs are ordered); a program that WRITES what the gold
+    # does not is not equivalent, however pretty it returns.
+    if sorted(want["emitted"], key=repr) != sorted(got["emitted"], key=repr):
+        return "FAIL"
+    if want["returned"] != got["returned"]:
+        return "FAIL"
+    for key in ("world_add", "world_delete", "memory_add", "memory_delete"):
+        if sorted(want[key], key=repr) != sorted(got[key], key=repr):
+            return "FAIL"
+    return "PASS"
+
+
+def _primitive(check: str, text: str, q: dict | None = None) -> str:
+    """Single-sample oracle primitives (R13). Composed by score().
+    q (optional) is the FULL question dict — the exec tier needs its
+    ctx+gold fixtures; string-only checks ignore it."""
     if text.startswith("ERROR:") and check != "none":
         # transport failures must NEVER be vacuous passes: a not: check
         # is trivially true against an error string (caught red-handed
         # by the first dead-tunnel bench — two "3/3" from refusals)
         return "FAIL"
     if check.startswith("not:"):
-        inner = _primitive(check[4:], text)
+        inner = _primitive(check[4:], text, q)
         return {"PASS": "FAIL", "FAIL": "PASS"}.get(inner, inner)
+    if check == "exec":
+        return _exec_primitive(text, q)
     if check.startswith("contains:"):
         return "PASS" if check[9:].lower() in text.lower() else "FAIL"
     if check.startswith("regex:"):
@@ -233,7 +366,7 @@ def _primitive(check: str, text: str) -> str:
     return "—"
 
 
-def score(check: str, text_or_texts) -> str:
+def score(check: str, text_or_texts, q: dict | None = None) -> str:
     """Verdict for a question. Plain checks grade the (first) sample;
     rate:<inner>/<lo>-<hi> grades the FRACTION of repeated samples
     passing <inner> — the behavioural-dial primitive (ORACLES.md R13)."""
@@ -250,26 +383,26 @@ def score(check: str, text_or_texts) -> str:
             lo, hi = float(lo), float(hi)
         except ValueError:
             return "?"
-        hits = sum(1 for t in texts if _primitive(inner, t) == "PASS")
+        hits = sum(1 for t in texts if _primitive(inner, t, q) == "PASS")
         frac = hits / len(texts)
         return "PASS" if lo <= frac <= hi else "FAIL"
-    return _primitive(check, first)
+    return _primitive(check, first, q)
 
 
-def rate_observed(check: str, texts) -> float | None:
+def rate_observed(check: str, texts, q: dict | None = None) -> float | None:
     """The measured fraction for rate: questions (debug/plotting)."""
     if not check.startswith("rate:") or not texts:
         return None
     inner, _, _ = check[5:].rpartition("/")
-    return round(sum(1 for t in texts if _primitive(inner, t) == "PASS")
+    return round(sum(1 for t in texts if _primitive(inner, t, q) == "PASS")
                  / len(texts), 3)
 
 
-def score_all(check: str, texts) -> list[str]:
+def score_all(check: str, texts, q: dict | None = None) -> list[str]:
     """Per-sample verdicts (for rate: groups, the INNER check)."""
     inner = (check[5:].rpartition("/")[0] if check.startswith("rate:")
              else check)
-    return [_primitive(inner, t) for t in texts]
+    return [_primitive(inner, t, q) for t in texts]
 
 
 def normalize_url(base: str) -> str:
@@ -313,6 +446,21 @@ def lint_suite(questions) -> list[str]:
     for q in questions:
         check = q.get("check", "none")
         qid = q.get("id", "?")
+        if check == "exec":
+            if not q.get("ctx") or not q.get("gold"):
+                errors.append(f"{qid}: exec check needs ctx + gold fields")
+            else:
+                try:
+                    got = _channels(q["ctx"], q["gold"])
+                    if (got["returned"] is None and not got["emitted"]
+                            and not any(got[k] for k in
+                                        ("world_add", "world_delete",
+                                         "memory_add", "memory_delete"))):
+                        errors.append(
+                            f"{qid}: exec gold yields no observable channel")
+                except Exception as e:                 # noqa: BLE001
+                    errors.append(f"{qid}: exec gold does not execute: "
+                                  f"{type(e).__name__}: {e}")
         if check.startswith("rate:"):
             _, _, bound = check.rpartition("/")
             lo_s, _, hi_s = bound.partition("-")
@@ -377,20 +525,21 @@ def run(config: dict, sink: list | None = None) -> list[dict]:
                 try:
                     text, wall, ttft, rate = chat_stream(
                         t["url"], t["model"], q["prompt"],
-                        max_tokens=max_tokens, temperature=temperature,
-                        seed=seed, timeout=timeout, no_think=no_think)
+                        max_tokens=int(q.get("max_tokens", max_tokens)),
+                        temperature=temperature, seed=seed, timeout=timeout,
+                        no_think=no_think, ctx=q.get("ctx"))
                 except Exception as e:
                     text, wall, ttft, rate = f"ERROR: {_short(e)}", 0, 0, 0
                 lat.append(wall); tps.append(rate); ttfts.append(ttft)
                 texts.append(text.strip())
-            verdicts = score_all(q.get("check", "none"), texts)
-            verdict = score(q.get("check", "none"), texts)
+            verdicts = score_all(q.get("check", "none"), texts, q)
+            verdict = score(q.get("check", "none"), texts, q)
             rows.append({
                 "host": t["name"], "model": t["model"], "q": q["id"],
                 "pass": verdict, "passes": sum(v == "PASS"
                                                for v in verdicts),
                 "repeats": repeats,
-                "observed": rate_observed(q.get("check", "none"), texts),
+                "observed": rate_observed(q.get("check", "none"), texts, q),
                 "tok_s_med": round(statistics.median(tps), 1),
                 "ttft_med": round(statistics.median(ttfts), 2),
                 "wall_med": round(statistics.median(lat), 2),

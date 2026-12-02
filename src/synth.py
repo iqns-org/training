@@ -993,6 +993,18 @@ def parse_ttl(text):
             if lm:
                 val = lm.group(1)
                 obj_ir = f'"{val}"'
+                if "\\" in val:
+                    # ir's lexer is the SINGLE source of truth for what
+                    # a quoted literal decodes to; the fixture returns
+                    # THAT, so the native used in assertions must be it
+                    # too. Hand-decoding would drift (it did: a \\n
+                    # label in WHS regs failed 6 windows' golds).
+                    try:
+                        _d = ir.parse(f'READ WORLD kb:x kbv:z "{val}" . ONE.')
+                        val = _d["body"][0]["triple"]["object"]["value"]
+                    except Exception:                    # noqa: BLE001
+                        pass    # undecodable stays raw; preflight rejects
+                                # any row depending on it — LOUD, not wrong
                 if re.fullmatch(r"-?\d+", val):
                     native = int(val)
                 elif re.fullmatch(r"-?\d+\.\d+", val):
@@ -1024,6 +1036,16 @@ def ttl_context(prefix_lines, triples):
 
 def label(term):
     return term.split(":", 1)[1].replace("_", " ").lower()
+
+
+def _quote(v):
+    """Render a decoded string as an ir-parseable quoted literal — the
+    inverse of the lexer's escape table (\n stays 2 chars in ctx, so
+    decoded newlines/quotes/backslashes round-trip to the same value
+    the fixture returns)."""
+    s = (v.replace("\\", "\\\\").replace('"', '\\"')
+         .replace("\n", "\\n").replace("\t", "\\t"))
+    return f'"{s}"'
 
 
 def _each_ctx(prefix_lines, rows):
@@ -1121,7 +1143,12 @@ def _fuse_cluster(code, members, graphs):
         plines, pfacts = graphs[name]
         names = [m.group(1) for ln in plines
                  if (m := re.match(r"PREFIX (\S+): ", ln))]
-        ent = names[0] if names else "kb"
+        # the ENTITY prefix is kb: BY CANONICAL CONVENTION, not merely
+        # "the first line" — real graphs declare Entities: (a predicate
+        # vocabulary, alphabetically first) and aliasing THAT would both
+        # merge worlds and leave Entities: undeclared in the fused ctx
+        # (E1, caught against the real kernel 2026-12-02)
+        ent = "kb" if "kb" in names else (names[0] if names else "kb")
         pfx = f"k{i}"
 
         def rs(x, _ent=ent, _pfx=pfx):
@@ -1367,12 +1394,13 @@ def cmd_graph(args):
             # construction facts CHANGE). Alt values preserve the literal type
             # so the fixture's typed assert comparison holds.
             qnames = sorted({o for _s, _p, o, native in facts if native is None})
-            first_pfx = "my"
-            for _l in prefix_lines:                    # e.g. "PREFIX kb: <urn:...>."
-                _m = re.match(r"PREFIX (\S+):", _l)
-                if _m:
-                    first_pfx = _m.group(1)
-                    break
+            # cf alt-IRIs live in the ENTITY namespace (kb:), not merely
+            # "the first prefix" — real graphs lead with Entities: vocab
+            first_pfx = "kb"
+            _pnames = [_m.group(1) for _l in prefix_lines
+                       if (_m := re.match(r"PREFIX (\S+):", _l))]
+            if "kb" not in _pnames and _pnames:
+                first_pfx = _pnames[0]
             cf_entries = []
             for i, (s, p, o_ir, native) in enumerate(facts[:args.max_facts]):
                 if not scalar(s, p):
@@ -1389,7 +1417,7 @@ def cmd_graph(args):
                     alt_ir = str(alt)
                 else:                                    # string literal
                     alt = f"{native}-cf"
-                    alt_ir = f'"{alt}"'
+                    alt_ir = _quote(alt)
                 edited = _replace_fact(
                     ctx_facts, (s, p, o_ir, native),
                     (s, p, alt_ir, None if native is None else alt))
@@ -1637,6 +1665,75 @@ def cmd_fuse(args):
             else:
                 stats["preflight_fail"].append(ab["id"])
     print(json.dumps(stats, indent=1))
+    return 0
+
+
+def cmd_bench(args):
+    """Layer E (2026-12-02): BUILD the execution-graded construction bench
+    from the EVAL dataset dir only — the r1 config sampled train rows, a
+    yardstick soaked in the data. Every non-abstain row becomes a
+    check:'exec' question carrying its ctx + gold program (the runner in
+    orchestrator/bench.py executes both against the same closed-world
+    fixture — string tricks cannot pass it). GOLD SELF-AUDIT: a gold that
+    does not parse+execute to an OBSERVABLE channel is dropped LOUD by
+    bucket (a vacuous check is the lenient-axolotl disease in eval
+    clothing). abstain rows keep the prose check: their gold is a refusal,
+    not a program."""
+    src = Path(args.dir)
+    if not src.is_dir():
+        print(json.dumps({"error": f"no eval dir: {src}"}))
+        return 2
+    qs, dropped, per_bucket = [], {}, {}
+    for f in sorted(src.glob("*.jsonl")):
+        tag = f.stem
+        rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
+        rng = random.Random(f"{args.seed}:{tag}")
+        rng.shuffle(rows)
+        kept = 0
+        for r in rows:
+            if kept >= args.per:
+                break
+            msgs = r.get("messages") or []
+            roles = [m.get("role") for m in msgs]
+            if roles == ["user", "assistant"]:       # user-shape (D1): unpack
+                head, _, request = msgs[0]["content"].rpartition("\n\n")
+                if not head.strip() or not request.strip():
+                    continue
+                ctx, ask, gold = head, request, msgs[1]["content"]
+            elif roles == ["assistant", "user", "assistant"]:
+                ctx, ask, gold = (m["content"] for m in msgs)
+            else:
+                continue
+            q = {"id": f"{tag}-{kept}", "prompt": ask, "ctx": ctx,
+                 "max_tokens": 640}
+            if tag == "abstain":
+                q["check"] = "regex:NOT DERIVABLE"
+            else:
+                q["check"] = "exec"
+                q["gold"] = gold
+                try:
+                    res = check.Fixture().run(ir.parse(ctx + "\n" + gold))
+                    if res["returned"] is None and not res["emitted"] \
+                            and not any(res[k] for k in
+                                        ("world_add", "world_delete",
+                                         "memory_add", "memory_delete")):
+                        raise ValueError("vacuous gold")
+                except Exception:                    # noqa: BLE001
+                    dropped[tag] = dropped.get(tag, 0) + 1
+                    continue
+            qs.append(q)
+            per_bucket[tag] = kept = kept + 1
+    out = Path(args.out) if args.out else \
+        ROOT / "tmp" / "kb-bench" / "construction.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({
+        "targets": [], "questions": qs, "repeats": 1,
+        "max_tokens": 640, "temperature": 0.0,
+        "seed": int(args.seed) if str(args.seed).lstrip("-").isdigit() else 7,
+    }, indent=1) + "\n")
+    print(json.dumps({"path": str(out), "questions": len(qs),
+                      "per_bucket": per_bucket, "dropped": dropped},
+                     indent=1))
     return 0
 
 
@@ -3132,6 +3229,15 @@ def main(argv=None):
     fu.add_argument("--clusters", type=int, default=24)
     fu.add_argument("--seed", default="7")
     fu.set_defaults(func=cmd_fuse)
+    be = sub.add_parser("bench", help="Layer E: execution-graded bench "
+                        "config from an eval dataset dir (ctx+gold per row)")
+    be.add_argument("--dir", required=True,
+                    help="eval dataset dir (jsonl buckets, e.g. construction-eval)")
+    be.add_argument("--per", type=int, default=40,
+                    help="questions sampled per bucket (seeded)")
+    be.add_argument("--seed", default="7")
+    be.add_argument("--out", help="config json (default tmp/kb-bench/construction.json)")
+    be.set_defaults(func=cmd_bench)
     r = sub.add_parser("rows", help="expand derived templates → jsonl")
     r.add_argument("--task")
     r.add_argument("--out", help="derived root to read")

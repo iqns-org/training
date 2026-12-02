@@ -514,3 +514,26 @@ def test_dpo_rows_from_counterfactuals(synth, tree, tmp_path):
         assert r["messages"][1] == r["rejected"]["messages"][1]   # same ask
         chosen, rejected = r["messages"][-1], r["rejected"]["messages"][-1]
         assert chosen != rejected and "sec_" in rejected["content"]
+
+
+def test_literal_escape_roundtrip(synth, tree, tmp_path):
+    """Regression (2026-12-02, WHS regs): labels from PDF extraction can
+    carry literal backslash escapes. parse_ttl must decode natives with
+    the SAME lexer the fixture uses, and cfkg must RE-ESCAPE alt values
+    — otherwise a '\\n' label makes the ONE. gold unmatchable (asserted
+    3 chars, executed 2)."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "escapes.ttl"
+    ttl.write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "kb:div-2 kbv:evidence \"design\\\\nplant\"" \
+        " .\n"
+        "kb:div-2 kbv:heading \"plain\" .\n")
+    plines, facts, _sk, _r = synth.parse_ttl(ttl.read_text())
+    native = [f for f in facts if f[1] == "kbv:evidence"][0][3]
+    assert native == "design" + chr(92) + "nplant"   # lexer decode:
+    #   file \ \ n  ->  value \ n (backslash+n — NOT a raw newline)
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "esc",
+                              "--out", str(out), "--max-each", "0"])
+    assert code == 0 and stats["preflight_fail"] == []
+    assert stats["templates"] >= 1

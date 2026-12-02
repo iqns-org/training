@@ -1105,6 +1105,21 @@ def synth_graph(ttl_path: str, domain: str | None = None,
 
 
 @mcp.tool
+def synth_bench(eval_dir: str, per: int = 40, out: str | None = None) -> dict:
+    """Layer E: BUILD the execution-graded construction bench from an EVAL
+    dataset dir (never train — the r1 yardstick was soaked in train rows).
+    Every row carries its ctx + gold IR under check 'exec': the runner
+    parses the model's answer, executes it against the SAME closed-world
+    fixture as the gold, and passes only when every channel agrees.
+    Golds that do not execute to an observable channel are dropped at
+    build time, LOUD by bucket. Score it: qtrain bench --config <out>."""
+    argv = ["bench", "--dir", eval_dir, "--per", str(per)]
+    if out:
+        argv += ["--out", out]
+    return _synth_run(argv)
+
+
+@mcp.tool
 def synth_fuse(ttl_path: str, domain: str = "construction",
                out: str | None = None, clusters: int = 24) -> dict:
     """P13 blended-document synthesis: clause codes (P1.2, 8.1.2) shared
