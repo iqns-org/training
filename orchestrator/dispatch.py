@@ -1947,6 +1947,15 @@ STAGE_SPECS = {
                     # of the full vLLM closure dominates (~10 min), boot
                     # + first-request warmup ~10, probes minutes. The
                     # obs median self-calibrates like awq's did.
+                    # EXEC-A/B UPDATE (2026-12-02): when tmp/kb-bench/
+                    # construction.json ships, the profile is NOT the
+                    # probe-era ~10 min the obs median remembers — base
+                    # download + 2×227 temp-0 chats run ~40-50 min, and
+                    # the default kill threshold (= estimate, $0.15)
+                    # cap-murders it mid-run (9a0e10 died at 10.4 min,
+                    # the same failure shape as the ad4662 holdout).
+                    # Until the obs median absorbs bench-profile
+                    # samples, size the cap explicitly: --max-cost 1.50.
                     "min_vram": 16},
 }
 
