@@ -4,6 +4,7 @@ channel contract — a mocked endpoint stands in for vLLM."""
 import importlib.util
 import json
 import os
+import shutil
 import sys
 from argparse import Namespace
 from pathlib import Path as P
@@ -29,7 +30,7 @@ GOLD = "READ WORLD kb:a kbv:p my:?v . ONE.\nRETURN my:?v."
 
 
 @pytest.fixture()
-def bench_cfg(tmp_path, monkeypatch):
+def bench_cfg(tmp_path, monkeypatch, sb):
     cfg = {"questions": [
         {"id": "graph-qa-0", "prompt": "the p of a?", "ctx": CTX,
          "gold": GOLD, "check": "exec", "max_tokens": 64},
@@ -38,9 +39,17 @@ def bench_cfg(tmp_path, monkeypatch):
     ]}
     f = tmp_path / "bench.json"
     f.write_text(json.dumps(cfg))
-    # flat-import the shipped scorer the way the pod does
-    monkeypatch.syspath_prepend(str(ROOT / "orchestrator"))
-    monkeypatch.setenv("BENCH_SRC", str(ROOT / "src"))
+    # replicate the POD layout flat next to the script: bench.py + the
+    # src trio in the same dir, script __file__ pointing there. The
+    # fixture must NOT pre-seed sys.path/BENCH_SRC — _import_scorer's
+    # own relocation logic is what is under test (round-9 law)
+    pod = tmp_path / "stage"
+    pod.mkdir()
+    shutil.copy(ROOT / "orchestrator" / "bench.py", pod / "bench.py")
+    for fn in ("ir-compile.py", "ir-check-scenarios.py", "ir-ast-sanity.py"):
+        shutil.copy(ROOT / "src" / fn, pod / fn)
+    monkeypatch.setattr(sb, "__file__", str(pod / "serve_bench.py"))
+    monkeypatch.delenv("BENCH_SRC", raising=False)
     sys.modules.pop("bench", None)
     return f
 
@@ -48,6 +57,21 @@ def bench_cfg(tmp_path, monkeypatch):
 def _answer(sb_mod, monkeypatch, answer):
     monkeypatch.setattr(sb_mod, "post", lambda *a, **k: {
         "choices": [{"message": {"content": answer}}]})
+
+
+def test_scorer_seam_refuses_without_shipped_files(sb, monkeypatch, tmp_path):
+    # the round-9 incident in one assertion: relocated WITHOUT the trio
+    # beside it, grading must be a loud ImportError (dies before writing
+    # the gate file) — never a silent "?"-flood of fictional scores
+    monkeypatch.setattr(sb, "__file__", str(tmp_path / "serve_bench.py"))
+    monkeypatch.delenv("BENCH_SRC", raising=False)
+    sys.modules.pop("bench", None)
+    saved = sys.path[:]
+    try:
+        with pytest.raises(ImportError):
+            sb._import_scorer()
+    finally:
+        sys.path[:] = saved
 
 
 def test_bench_mode_scores_both_names(sb, bench_cfg, monkeypatch):

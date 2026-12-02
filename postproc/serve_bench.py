@@ -26,6 +26,7 @@ the transport forensics ride the run.log like every other stage.
 import argparse
 import json
 import os
+import shutil
 import signal
 import struct
 import subprocess
@@ -62,6 +63,43 @@ def score(check: str, text: str) -> bool:
     return len(text.strip()) > 0
 
 
+def _import_scorer():
+    """Relocation seam: the pod ships bench.py + the src trio as flat
+    file inputs NEXT TO this script; BENCH_SRC tells bench._engine where
+    the trio lives when relocated (its default is two dirs above itself,
+    a workstation fact that is false on a pod). Without this seam every
+    exec row silently degrades to '?' — the round-9 finding: the import
+    'worked' (script dir is sys.path[0]) while the engine load threw
+    inside the grader's broad except. A test that PRE-SEEDS this setup
+    grades a fiction: the fixture must replicate the pod layout and let
+    this function find its own way."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (here, "/work/inputs"):
+        if (os.path.isfile(os.path.join(cand, "bench.py"))
+                and os.path.isfile(
+                    os.path.join(cand, "ir-check-scenarios.py"))):
+            # ir-check-scenarios.py resolves its OWN dependencies via
+            # the workstation convention (__file__/../src/ir-compile.py)
+            # — dispatch ships the trio flat, so rebuild that subtree
+            # here once, or the second loader dies on a missing file
+            # while every verdict silently degrades to '?'
+            src = os.path.join(cand, "src")
+            os.makedirs(src, exist_ok=True)
+            for fn in ("ir-compile.py", "ir-check-scenarios.py",
+                       "ir-ast-sanity.py"):
+                dst = os.path.join(src, fn)
+                if not os.path.isfile(dst):
+                    shutil.copyfile(os.path.join(cand, fn), dst)
+            if cand not in sys.path:
+                sys.path.insert(0, cand)
+            os.environ["BENCH_SRC"] = src
+            import bench
+            return bench
+    raise ImportError("bench.py not shipped as a file input — exec "
+                      "grading is impossible; the stage wiring is the "
+                      "bug, never pretend a score")
+
+
 def _run_bench(api_base: str, args) -> dict:
     """Exec-tier A/B: the shipped bench (227 construction questions,
     ctx + gold IR per row) runs against BOTH served names on the one
@@ -72,7 +110,7 @@ def _run_bench(api_base: str, args) -> dict:
     is sent as the assistant preamble — the SAME shape the training
     rows carry — because a bench that chats user-only grades the
     packaging seam, not the knowledge."""
-    import bench as benchmod                 # shipped next to us
+    benchmod = _import_scorer()
     cfg = json.loads(open(args.bench).read())
     out = {}
     for name, label in ((args.served, "base"), (args.adapter_name, "adapter")):
@@ -95,7 +133,9 @@ def _run_bench(api_base: str, args) -> dict:
                 answer = r["choices"][0]["message"]["content"]
                 row["verdict"] = benchmod.score(q.get("check", "exec"),
                                                 answer, q)
-                row["answer"] = answer[:240]
+                row["answer"] = answer[:1200]  # full programs, incl. the
+                # EACH/hop shapes — a 240-char forensic cap silently
+                # truncates them and poisons any later local re-grade
             except Exception as e:           # noqa: BLE001 — one bad
                 row["error"] = str(e)[:160]  # request is a measurement
             cell["pass" if row["verdict"] == "PASS" else
