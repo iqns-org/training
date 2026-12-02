@@ -1950,12 +1950,17 @@ STAGE_SPECS = {
                     # EXEC-A/B UPDATE (2026-12-02): when tmp/kb-bench/
                     # construction.json ships, the profile is NOT the
                     # probe-era ~10 min the obs median remembers — base
-                    # download + 2×227 temp-0 chats run ~40-50 min, and
+                    # download + 2×227 temp-0 chats run ~40-50 min on a
+                    # PRO-4000-class card, 2× that on a cheap Ada, and
                     # the default kill threshold (= estimate, $0.15)
                     # cap-murders it mid-run (9a0e10 died at 10.4 min,
-                    # the same failure shape as the ad4662 holdout).
-                    # Until the obs median absorbs bench-profile
-                    # samples, size the cap explicitly: --max-cost 1.50.
+                    # the ad4662 holdout's failure shape). 9178f6 then
+                    # proved the RUNTIME half matters too: still
+                    # RUNNING, pod healthy, when the 3600s ceiling
+                    # killed it having spent $0.22 of its $1.50 cap.
+                    # Submit shape until the obs median absorbs
+                    # bench-profile samples: --max-runtime 9000
+                    # --max-cost 1.50.
                     "min_vram": 16},
 }
 
