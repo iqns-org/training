@@ -305,6 +305,12 @@ def cmd_budget(args):
     _print(out)
 
 
+def cmd_hygiene(args):
+    res = hygiene.sweep(bad_shas=set(args.bad_sha or ()),
+                        apply=args.apply)
+    _print(res)
+
+
 def cmd_trend(args):
     from . import quality
     res = quality.trend_report(args.domain, limit=args.limit)
@@ -338,7 +344,15 @@ def cmd_trend(args):
         print(f"skipped {sk['run']}: {sk['why']}")
 
 
-def cmd_hygiene(args):
+def cmd_evidence(args):
+    from . import evidence
+    res = evidence.audit(args.domain or None)
+    _print(res)
+    raise SystemExit(0 if not res["restore_first"] and not res["missing"]
+                     else 1)
+
+
+
     res = hygiene.sweep(bad_shas=set(args.bad_sha or ()),
                         apply=args.apply)
     _print(res)
@@ -740,6 +754,16 @@ def build_parser():
     s.add_argument("--apply", action="store_true",
                    help="actually delete (default: print the plan only)")
     s.set_defaults(func=cmd_hygiene)
+
+    s = sub.add_parser("evidence-audit", help="durable-evidence witness "
+                       "(SPEC (bc)): HEAD every artifact-claiming row on "
+                       "the lane; classify ok / RESTORE-FIRST (lane lost, "
+                       "local mirror is the only copy) / missing (gone "
+                       "both — the (ay) incident class). Exit 1 if any "
+                       "row needs action. Run before any rebase plan")
+    s.add_argument("domain", nargs="?", default="")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_evidence)
 
     s = sub.add_parser("trend", help="holdout NLL trend for a domain: "
                        "reads ONLY the gated holdout.json artifacts, "

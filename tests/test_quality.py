@@ -256,3 +256,77 @@ def test_trend_refuses_oversized_tar_without_downloading(tmp_path,
     monkeypatch.setattr(quality.storage, "vol_size", lambda k: None)
     out2 = quality.trend_report("queer", led=led, root=tmp_path)
     assert out2["skipped"] and "oversized" in out2["skipped"][0]["why"]
+
+
+# ---------------------------------------------------------------- evidence
+def test_evidence_audit_classes_rows(tmp_path, monkeypatch):
+    """(bc): manifest-claiming rows split three ways — lane-durable ok,
+    lane-lost-but-local-mirror sole survivor RESTORE-FIRST, gone-from-both
+    missing. The c7cde2 incident is exactly the middle class; this verb
+    must never let it be discovered by a $0.43 GPU run again."""
+    from orchestrator import evidence
+    led = Ledger(tmp_path / "ledger.db")
+    for rid, uri in (("r-ok", "runs/r-ok/artifacts.tar.gz"),
+                     ("r-restore", "runs/r-restore/artifacts.tar.gz"),
+                     ("r-missing", "runs/r-missing/artifacts.tar.gz")):
+        led.create("stage", {"kind": "merge"}, provider="runpod", run_id=rid)
+        led.update(rid, state="done", artifact_uri=uri)
+    (tmp_path / "runs/r-restore").mkdir(parents=True)
+    (tmp_path / "runs/r-restore/artifacts.tar.gz").write_bytes(b"x")
+
+    def head(key):
+        return 200 if key == "runs/r-ok/artifacts.tar.gz" else 404
+    out = evidence.audit(led=led, root=tmp_path, head=head)
+    assert out["ok"] == ["r-ok"]
+    assert out["restore_first"] == ["r-restore"]
+    assert out["missing"] == ["r-missing"]
+    assert out["checked"] == 3
+    # (cf-wall): a restore verdict is only actionable with its bytes —
+    # ~100 MB restores ride a plain PUT, GB-class needs multipart or the
+    # pod-mount path (the lane's upload asymmetry)
+    assert out["restore_bytes"] == {"r-restore": 1}
+
+
+def test_vol_put_file_streams_and_confirms_size(tmp_path, monkeypatch):
+    """(ba)/(bc): restore = boto3 multipart upload_file (the only
+    gateway-proven path for GB tars: single PUT dies at Cloudflare's
+    body limit 413/524, raw-signer complete trips weak ETags) — the
+    file path (never bytes) goes IN, and the verdict is HEAD
+    content-length equality. Size disagreement = False: the caller
+    must keep its only local copy."""
+    from orchestrator import storage
+
+    f = tmp_path / "artifacts.tar.gz"
+    f.write_bytes(b"payload" * 1234)
+    size = f.stat().st_size
+    calls = {}
+
+    class FakeS3:
+        def upload_file(self, filename, bucket, key, Config=None):
+            # filename (path), not bytes — streaming is the point
+            calls["filename"] = filename
+            calls["bucket"] = bucket
+            calls["key"] = key
+            from pathlib import Path as _P
+            assert not isinstance(filename, bytes), "no bytes body"
+            assert _P(filename).is_file(), "must read from disk"
+            calls["chunked"] = Config is not None and \
+                getattr(Config, "multipart_threshold", 0) >= 1
+
+    monkeypatch.setattr(storage, "s3_client", lambda: FakeS3())
+    monkeypatch.setattr(storage, "vol_size", lambda k: size)
+    monkeypatch.setattr(storage, "vol_cfg", lambda: {
+        "bucket": "quadra", "endpoint": "https://x", "key": "k",
+        "secret": "s", "region": "r"})
+    assert storage.vol_put_file("runs/x/artifacts.tar.gz", f) is True
+    assert calls["filename"] == str(f)
+    assert calls["bucket"] == "quadra" and calls["chunked"]
+
+    # a 200 whose content-length lies is NOT a durable restore
+    monkeypatch.setattr(storage, "vol_size", lambda k: size - 1)
+    assert storage.vol_put_file("runs/x/artifacts.tar.gz", f) is False
+
+    # the (ba) law, source-pinned: no whole-file slurp in the restore
+    import inspect
+    body = inspect.getsource(storage.vol_put_file)
+    assert "read_bytes" not in body

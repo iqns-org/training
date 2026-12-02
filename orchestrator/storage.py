@@ -153,16 +153,25 @@ def get_object(key: str) -> bytes | None:
 def s3_request(method: str, endpoint: str, region: str, access_key: str,
                secret_key: str, path: str, body: bytes = b"",
                timeout: float = 300.0,
-               query: dict | None = None) -> httpx.Response:
+               query: dict | None = None,
+               payload_hash: str | None = None,
+               content=None, content_length: int | None = None
+               ) -> httpx.Response:
     """Header-signed SigV4 request (path begins with '/'; RunPod's S3 API
     supports NO presign, so the orchestrator side signs headers).
     `query` params (SPEC 13ao lane tooling: ListObjectsV2 paging) ride
-    the canonical request string — an unsigned query = SignatureDoesNotMatch."""
+    the canonical request string — an unsigned query = SignatureDoesNotMatch.
+
+    (ba)/(bc) streaming path: `payload_hash` may be precomputed (chunked
+    sha256 of a file) and `content` may be an open file object with an
+    explicit `content_length` (S3 rejects chunked-encoding PUTs without
+    one) — a 1.2 GB tar then never exists in RAM anywhere."""
     now = dt.datetime.now(dt.UTC)
     date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
     scope = f"{day}/{region}/{SERVICE}/aws4_request"   # 5-part credential
     host = urllib.parse.urlsplit(endpoint).netloc
-    payload_hash = hashlib.sha256(body).hexdigest()
+    if payload_hash is None:
+        payload_hash = hashlib.sha256(body).hexdigest()
     canon_uri = urllib.parse.quote(path, safe="/")
     qstr = "&".join(f"{urllib.parse.quote(k, safe='')}="
                     f"{urllib.parse.quote(str(v), safe='')}"
@@ -178,13 +187,19 @@ def s3_request(method: str, endpoint: str, region: str, access_key: str,
                     SERVICE), "aws4_request")
     sig = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
     url = f"{endpoint}{canon_uri}" + (f"?{qstr}" if qstr else "")
+    headers = {"Host": host, "x-amz-date": date,
+               "x-amz-content-sha256": payload_hash,
+               "Authorization":
+               f"{ALGO} Credential={access_key}/{scope}, "
+               f"SignedHeaders={signed}, Signature={sig}"}
+    if content is not None:
+        if content_length is None:
+            raise StorageError("streamed content needs content_length")
+        headers["content-length"] = str(content_length)
+        return httpx.request(method, url, content=content,
+                             timeout=timeout, headers=headers)
     return httpx.request(method, url, content=body,
-                         timeout=timeout,
-                         headers={"Host": host, "x-amz-date": date,
-                                  "x-amz-content-sha256": payload_hash,
-                                  "Authorization":
-                                  f"{ALGO} Credential={access_key}/{scope}, "
-                                  f"SignedHeaders={signed}, Signature={sig}"})
+                         timeout=timeout, headers=headers)
 
 
 # -- host lane (local provider): workdir files on cluster machines -------
@@ -317,6 +332,46 @@ def vol_size(key: str) -> int | None:
         return int(r.headers.get("content-length", ""))
     except (TypeError, ValueError):
         return None
+
+
+def s3_client():
+    """Boto3 client from vol_cfg — the streaming path (multipart upload/
+    download) that never holds an object in RAM: the (ba) memory law for
+    GB-scale evidence. Tests monkeypatch this seam."""
+    import boto3
+    c = vol_cfg()
+    if not c:
+        raise StorageError("volume lane not configured")
+    return boto3.client("s3", endpoint_url=c["endpoint"],
+                        aws_access_key_id=c["key"],
+                        aws_secret_access_key=c["secret"],
+                        region_name=c["region"])
+
+
+def vol_put_file(key: str, path) -> bool:
+    """Disk-to-lane restore, streamed, verified — the (ba) law made
+    real after measurement (2026-12-02): a single PUT >=1.2 GB dies at
+    the Cloudflare front (413 Payload Too Large; 524 past ~256 MB),
+    multipart with 8 MiB chunks SUCCEEDS (live probe: create -> part
+    200 -> complete 200 -> HEAD 200; the raw signer trips the
+    gateway's weak ETags, boto3's transfer manager does not). Streams
+    from disk in chunks (no body ever in RAM), then CONFIRMS via
+    vol_size: a 200 whose content-length disagrees is a FAILED restore
+    — the caller keeps its only local copy."""
+    c = vol_cfg()
+    if not c:
+        raise StorageError("volume lane not configured")
+    src = Path(path)
+    if not src.is_file():
+        raise StorageError(f"vol_put_file: no such file {path}")
+    from boto3.s3.transfer import TransferConfig
+    s3 = s3_client()
+    s3.upload_file(str(src), c["bucket"], key, Config=TransferConfig(
+        multipart_threshold=8 * 1024 * 1024,
+        multipart_chunksize=8 * 1024 * 1024, max_concurrency=2))
+    size = src.stat().st_size
+    return vol_size(key) == size
+
 
 
 def vol_del(key: str) -> bool:

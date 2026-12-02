@@ -1324,6 +1324,17 @@ def graphs_query(ttl_h: str, ask: list[str]) -> dict:
 
 
 @mcp.tool
+def evidence_audit(domain: str | None = None) -> dict:
+    """Durable-evidence witness (SPEC (bc)): HEAD every artifact-claiming
+    row on the lane — ok / restore_first (lane lost, local mirror is the
+    SOLE copy — restore it!) / missing (gone everywhere; no claims may
+    depend on it). The c7cde2 trap, turned into a periodic verb. Mirrors
+    `qtrain evidence-audit` (parity law)."""
+    from orchestrator import evidence
+    return evidence.audit(domain or None)
+
+
+@mcp.tool
 def trend(domain: str, limit: int = 24) -> dict:
     """Holdout-NLL trend for a domain (SPEC (az)): reads ONLY the
     gate-required holdout.json artifacts, groups runs by split SHA —

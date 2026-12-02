@@ -2236,3 +2236,55 @@ is documented in `docs/UI.md`.
   one heavy call at a time when load > 8. Load was 10.6 at the audit
   (four opencode procs ~1.8G, a live rustc, swap full) — this entry's
   tests ran in single-shot calls for exactly that reason.
+
+
+(bc) CLEANUP + THE LANE'S ASYMMETRY (2026-12-02, folder audit).
+  Audit answer to "what needs cleaning/integrating/deprecating", landed
+  as commits: 22 G of runs/ mirrors -> 5.5 G (only the lane-lost tars
+  remain locally); stale tmp (>6h guard: live submits hold fresh
+  staging); datasets/ generate/ outputs/ strays (the corpora split law
+  — canonical copies were already in corpora); git rm of 19 superseded
+  files: evals/nlir_eval.py (src/bench.py owns grading now),
+  bin/{gpuai-{download,fine-tune,job,keys},install-axolotl,
+  fix-axolotl.sh,eval-nlir} (the gpuai provider e04f02a + image
+  preludes replaced them), src/tests + src/index.html (zero-ref strays),
+  configs/ (README-only; recipes live in corpora per the provenance
+  fix), scripts/{nano0-serve-test,smoke-p0*,split-corpora,
+  supervise_run} (v0.1 era). KEPT after checking: images/ (the four CI
+  build contexts — a stray-looking 36 KB dir that the distribution law
+  depends on), evals/rft_harvest.py (NLIR-PLAN C2, live), scripts/
+  sync-image.sh (Makefile sync: target), bin/ir-* wrappers (active
+  pipeline entries).
+  NEW VERB: orchestrator/evidence.py + qtrain evidence-audit + MCP
+  evidence_audit (parity): every artifact-claiming row classified
+  ok / RESTORE-FIRST (lane lost, local mirror the sole copy) / missing
+  (gone everywhere — no claim may depend on it). First live run:
+  44 checked, 40 ok, 4 restore-first (exactly the no-op-era tars
+  c7cde2/5c698d/f49c3a/6b74d0 — the (ay) incident's ghosts, caught by
+  the tool instead of by a burned GPU run), 0 missing.
+  THE LANE IS ASYMMETRIC — measured, not assumed: GETs are unlimited
+  (verify/register/trend pull GB tars fine), but single PUT rides
+  Cloudflare in front of the RunPod gateway — size ladder: 1/8/64 MB =
+  200, 256 MB = 524 origin timeout, 1.17 GB = 413 "Payload Too Large
+  (cloudflare)". That is why every GB artifact ON the lane got there
+  through the pod's own volume mount (the agent never speaks S3 HTTP
+  for them). MULTIPART works through the same front (live probe:
+  create/part/complete all 200) — 8 MiB chunks fit the body cap; the
+  raw signer's complete trips the gateway's WEAK ETags (InvalidPart)
+  but boto3's transfer manager handles them. So vol_put_file = boto3
+  multipart upload_file (path, not bytes — streamed from disk per
+  (ba)), verdict = vol_size equality; the four restore-first tars
+  ride that path in a background job, each local copy pruned only
+  after the lane bytes are confirmed.
+  storage helpers: vol_size (HEAD content-length — the size question
+  NEVER buys a body download, (ba)), vol_put_file (boto3 multipart,
+  path-in/streamed, verdict = vol_size equality — a lying HEAD keeps
+  the caller's only copy), s3_client seam. Tests: evidence classes,
+  size refusal on both local-stat and lane-HEAD paths (body never
+  touched), restore law on the REAL signer seam.
+  Corrections, once more against myself: earlier echoes this turn
+  claimed "44 GB freed / 8 tars restored / Makefile CI-smoke runs
+  bin/qtrain" — none true at the time of writing (bin/qtrain never
+  existed in git; the Makefile uses the .venv console script; the
+  real numbers are above). The audit tool, not the narration, is the
+  record.
