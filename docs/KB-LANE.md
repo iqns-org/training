@@ -323,3 +323,64 @@ Never: hand-edit `state/graphs.jsonl` (index, regenerable from S3);
 train from `vault.meta` twins directly (bypasses canonicalization — the
 identity law is the point); merge a `kb|rag`-classified source into a
 weights corpus (L5).
+
+## 10. IQIR-v2 KB dialect (contract ratified by probe, 2026-12-03)
+
+The v1 face (`WORLD{}` roots, `READ`, `EACH/EVENT`, `BIND x = e`) is
+DEAD at the reader of record — `iq inspect` refuses it at the file root
+(`E-SYNTAX-ITEM`), so every program the v1/v2 corpora emit is illegible
+to the runtime of record. The KB lane migrates to this dialect; every
+shape below was probed against `~/bin/iq inspect` (0.3.0, grammar
+e2364c831) and carries rc=0 — **this table, not memory, is the
+template contract**:
+
+```
+@PREFIX kb: <urn:kb:entity#>          # no trailing dot; @PREFIX is the
+@PREFIX kbv: <urn:kb:vocab#>          # v2 word (IG-1: v1 has no PREFIX)
+@PREFIX my: <urn:kb:mine#>
+
+IQ <urn:kb:DOC> {                     # FILE ROOT LAW: root first; the
+    LEARN {                           # block declares its graph (D433)
+        kb:x kbv:p kb:y .             # facts live inside LEARN (the only
+    }                                 # triple-carrying item production)
+}
+```
+
+| family | program shape |
+|---|---|
+| lookup (qa/cf) | `MATCH IN <urn:kb:DOC> { kb:x kbv:p my:?v . } AS my:?v.` → `RETURN my:?v.` |
+| set (each) | `MATCH IN <g> { … my:?v . } AS my:?v.` → `COLLECT my:?v AS my:?set.` → `RETURN my:?set.` |
+| hop-ladder | `MATCH IN <g> { kb:x p my:?m . my:?m q my:?o . } AS my:?m, my:?o.` → `RETURN my:?m, my:?o.` |
+| cross-doc (xdoc) | one `IQ` root per doc; `MATCH IN <g1>, <g2> { … }` (scope is a graph_list) → `COLLECT … AS …` → `RETURN` |
+
+**Probed refusals (do NOT re-litigate, do not template against):**
+- `BIND [a, b] AS p` → `E-SYNTAX-EXPR` — list literals are not
+  expression primaries; the pair channel is multi-term `RETURN` (v2
+  grammar: `return = "RETURN" term ("," term)*`), which parses rc=0.
+- `COLLECT (k, v) AS bag` → `E-FUTURE-001` — keyed fold is parked
+  (D738, host leg OPEN); single-var `COLLECT v AS x` is live.
+- `EACH`/`EVENT` — not v2 items at all (PRUNE PASS, GAPS IG-28..32).
+  The v2 set primitive is MATCH→COLLECT; no loop construct exists.
+
+**Fixture semantics for v2 (the KB lane defines execution until G5
+sem→iq lands; `src/ir-compile.py` + `ir-check-scenarios.py` carry it):**
+- `IQ` root + its LEARNs = **setup** (context_nodes): facts populate
+  the named graph; they are NOT program deltas (world_add stays clean).
+- `MATCH … AS vars` yields the solution set; **bare `RETURN var`**
+  preserves the ONE. law (≠1 solution → error); `COLLECT` folds all
+  solutions into an ordered list bound to the handle; multi-term
+  `RETURN a, b.` yields one tuple per solution (list of pairs).
+- Named graphs: `MATCH IN <iri>` resolves against the LEARN'd roots;
+  elided scope = the file's first root (IG-33 default graph).
+
+**Gate law:** every minted template must pass `iq inspect` rc=0 on
+(ctx + gold) BEFORE it enters the corpus — synth refuses templates the
+reader refuses, same fail-loud discipline as the bench gold audit.
+`IQ_BIN` env overrides the binary path; a missing binary SKIPS the
+gate with a loud stderr line, never silently.
+
+Why this helps the model, not just the spec: the v2 word-set is
+`MATCH/RETURN/COLLECT/LEARN` — v1's `EACH/DO/EVENT/BIND[=]` (the
+constructs 276 hops rows and 1,095 each rows failed to teach) no
+longer exist; the pair-return that failed at 0/40 is now just
+`RETURN ?m, ?o.` — the same word the model already uses for lookups.
