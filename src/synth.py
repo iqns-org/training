@@ -1170,7 +1170,7 @@ def _iq_gate(ctx, prog, rec_id, stats):
                   file=sys.stderr)
             _IQ_MISSING_WARNED = True
         return True
-    path = Path(tempfile.gettempdir()) / "synth-iq-gate.iq"
+    path = Path(tempfile.gettempdir()) / f"synth-iq-gate-{os.getpid()}.iq"
     path.write_text(ctx.rstrip() + "\n" + prog + "\n", encoding="utf-8")
     try:
         r = subprocess.run([b, "inspect", str(path)], capture_output=True,
