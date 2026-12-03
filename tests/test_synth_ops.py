@@ -350,6 +350,10 @@ def test_verify_command_parses_and_gates(synth, tmp_path, monkeypatch):
     d = tmp_path / "datasets" / "cognition"
     d.mkdir(parents=True)
     monkeypatch.setattr(synth, "DATA_ROOT", tmp_path)
+    # 2026-12-03: verify receipts are EVIDENCE, written to the provenance
+    # root (derived globals must be patched explicitly — the lesson is
+    # the restructure itself: never read authority from a stale constant)
+    monkeypatch.setattr(synth, "PROVENANCE_ROOT", tmp_path / "provenance")
 
     def make(census, rejects=None):
         def fake_run(cmd, capture_output=False, text=False):
@@ -372,7 +376,8 @@ def test_verify_command_parses_and_gates(synth, tmp_path, monkeypatch):
                              "(8 train + 2 holdout; law=template)\n"
                              "  equivalence: 2 held, 2 gold-clean (100%)\n"))
     assert synth.cmd_verify(args) == 0            # 100% >= 80% floor
-    r = json.loads((d / "verify.json").read_text())
+    r = json.loads((tmp_path / "provenance" / "cognition"
+                / "verify.json").read_text())
     assert r["ok"] and r["gold_clean_rows"] == 2 and r["dataset"]
 
     # below the floor -> exit 3; the receipt is written either way
@@ -382,7 +387,8 @@ def test_verify_command_parses_and_gates(synth, tmp_path, monkeypatch):
                              "(9 train + 1 holdout; law=template)\n"
                              "  equivalence: 1 held, 0 gold-clean (0%)\n"))
     assert synth.cmd_verify(args) == 3
-    r = json.loads((d / "verify.json").read_text())
+    r = json.loads((tmp_path / "provenance" / "cognition"
+                / "verify.json").read_text())
     assert not r["ok"]
 
     # fail-closed: a nonempty gold_rejects fails the gate regardless
