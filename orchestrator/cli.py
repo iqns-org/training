@@ -212,6 +212,14 @@ def cmd_verify(args):
 
 
 def cmd_watch(args):
+    # DISPLAY-ONLY LAW (d74603, 2026-12-04): this loop never writes the
+    # runs/<id>/ping the pod's deadman feeds on — a controller that died
+    # and got "healed" by qtrain watch left its pod to self-kill mid-job.
+    # Re-attach WITH authority via `qtrain reconcile <run>` (resume()
+    # re-enters _watch with put_run); this verb only reads.
+    print("[watch] display-only — does NOT feed the pod deadman; to "
+          "re-attach a live run after a controller loss use "
+          "`qtrain reconcile <run_id>`", file=sys.stderr, flush=True)
     from . import progress as prog
     while True:
         snap = prog.snapshot(args.run_id)
