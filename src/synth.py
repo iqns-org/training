@@ -1924,8 +1924,13 @@ def cmd_bench(args):
                 ctx, ask, gold = (m["content"] for m in msgs)
             else:
                 continue
-            q = {"id": f"{tag}-{kept}", "prompt": ask, "ctx": ctx,
-                 "max_tokens": 640}
+            # stable ids ride the row since the v3 stamping (F2): the
+            # yardstick can be RESAMPLED (per, seed) without breaking
+            # McNemar pairing — cross-slice deltas compare the same
+            # underlying questions. Unstamped (v1/legacy) rows keep the
+            # positional identity they always had.
+            q = {"id": str(r.get("id") or f"{tag}-{kept}"),
+                 "prompt": ask, "ctx": ctx, "max_tokens": 640}
             if tag == "abstain":
                 q["check"] = "regex:NOT DERIVABLE"
             else:
@@ -3185,7 +3190,9 @@ def cmd_bundle(args):
                 for messages, _exp in check.expansions(rec):
                     _d, rep = validate(messages[0]["content"])
                     if rep is not None and rep["valid"] and not rep["warnings"]:
-                        rows.append({"messages": ship(tag, "conflict",
+                        rows.append({"id": f"{gid}#{len(rows)}",
+                                     "bucket": tag,
+                                     "messages": ship(tag, "conflict",
                                                       messages)})
                     else:
                         gold_rejects[f"{tag}:conflict-ctx-invalid"] = \
@@ -3204,7 +3211,8 @@ def cmd_bundle(args):
                         f"{tag}:preflight", 0) + len(fails)
                     continue
                 for messages, _exp in check.expansions(rec):
-                    rows.append({"messages": ship(tag, rec["system"],
+                    rows.append({"id": f"{gid}#{len(rows)}", "bucket": tag,
+                                 "messages": ship(tag, rec["system"],
                                                   messages)})
                 continue
             for messages, expected in check.expansions(rec):
@@ -3223,7 +3231,8 @@ def cmd_bundle(args):
                         return True
                     except Exception:
                         return False
-                rows.append({"messages": ship(tag, sysname, messages,
+                rows.append({"id": f"{gid}#{len(rows)}", "bucket": tag,
+                             "messages": ship(tag, sysname, messages,
                                               recheck=_recheck)})
     written = {}
     for tag, rows in sorted(buckets.items()):

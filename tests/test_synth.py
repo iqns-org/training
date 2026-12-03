@@ -729,3 +729,51 @@ def test_bench_cfg_path_is_corpora_first(synth, monkeypatch):
     monkeypatch.setattr(synth, "BENCH_ROOT", Path("/x/corpora/bench"))
     assert synth.bench_cfg_path("construction") == Path(
         "/x/corpora/bench/construction.json")
+
+
+# ── row stamping (F2): family + stable id ride every bundled row ───────
+
+def test_bundle_stamps_family_ids(synth, tree, tmp_path, monkeypatch):
+    """Every bundled row carries {id, bucket}: the training-slice floor
+    reads bucket, McNemar pairing reads id — both derive from the
+    TEMPLATE, never the row's position in the merged file."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0
+    monkeypatch.setattr(synth, "DATA_ROOT", tmp_path / "data")
+    code, bun = run(synth, ["bundle", "--domain", "construction",
+                            "--out", str(out),
+                            "--dpo", str(tmp_path / "none.jsonl")])
+    assert code == 0 and bun["rows"] > 0
+    row = json.loads((tmp_path / "data" / "datasets" / "construction" /
+                      "graph-qa.jsonl").read_text().splitlines()[0])
+    assert set(row) >= {"id", "bucket", "messages"}
+    assert row["bucket"] == "graph-qa"
+    assert row["id"].startswith("graph/construction/divs--qa#")
+
+
+def test_bench_prefers_stamped_ids(synth, tree, tmp_path, monkeypatch):
+    """The yardstick question keeps the ROW's id when stamped: a bench
+    re-sample (--per/--seed) pairs the same underlying question across
+    receipts instead of comparing positional accidents."""
+    scen, out, tmp = tree
+    ctx = ("@PREFIX kb: <urn:kb:entity#>\n@PREFIX kbv: <urn:kb:vocab#>\n"
+           "IQ <urn:kb:world> {\n    LEARN {\n"
+           "        kb:a kbv:p kb:b .\n    }\n}")
+    gold = ("MATCH IN <urn:kb:world> { kb:a kbv:p my:?v . } AS my:?v.\n"
+            "RETURN my:?v.")
+    ev = tmp_path / "construction-eval"
+    ev.mkdir()
+    (ev / "graph-qa.jsonl").write_text(json.dumps({
+        "id": "graph/construction/x--qa#3", "bucket": "graph-qa",
+        "messages": [{"role": "assistant", "content": ctx},
+                     {"role": "user", "content": "the p of a?"},
+                     {"role": "assistant", "content": gold}]}) + "\n")
+    monkeypatch.setattr(synth, "BENCH_ROOT", tmp_path / "bench")
+    code, outj = run(synth, ["bench", "--dir", str(ev), "--domain", "q"])
+    assert code == 0 and outj["questions"] == 1 and not outj["dropped"]
+    cfg = json.loads((tmp_path / "bench" / "q.json").read_text())
+    assert cfg["questions"][0]["id"] == "graph/construction/x--qa#3"

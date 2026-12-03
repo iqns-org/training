@@ -1474,3 +1474,60 @@ def test_bench_cfg_prefers_corpora(tmp_path, monkeypatch):
     fresh = corp / "bench" / "construction.json"
     fresh.write_text("{}")
     assert dispatch._bench_cfg_path() == fresh         # corpora WINS
+
+
+# ── family floors (F2, v3 2026-12-03): the slice must not preserve
+#    the pool's starvation ratios ────────────────────────────────────────
+
+
+def _tagged(bucket, n, off=0):
+    return [json.dumps({"bucket": bucket,
+                        "messages": [{"role": "user",
+                                      "content": f"{bucket}-{i}"}]})
+            for i in range(n)]
+
+
+def test_family_floors_stratify_pure():
+    """A tiny family is taken WHOLE (pool-capped floor) before the giant
+    fills proportionally; size lands exactly on budget; same bytes
+    in, same slice out (membership stays a function of row bytes)."""
+    rows = _tagged("graph-qa", 1000) + _tagged("graph-each", 100) \
+        + _tagged("graph-xdoc", 5)
+    keep = dispatch._stratified_subset(rows, 200)
+    assert len(keep) == 200
+    fams = {}
+    for ln in keep:
+        b = json.loads(ln)["bucket"]
+        fams[b] = fams.get(b, 0) + 1
+    assert fams["graph-xdoc"] == 5          # whole pool (5 < floor 24)
+    assert fams["graph-each"] == 35         # floor 24 + proportional fill
+    assert fams["graph-qa"] == 160          # fills the remainder
+    assert dispatch._stratified_subset(rows, 200) == keep   # deterministic
+
+
+def test_family_floors_scale_when_families_starve_budget():
+    """12 families x 12% floors would over-allocate 200 rows — floors
+    scale down proportionally and the total lands exactly on budget."""
+    rows = []
+    for f in range(12):
+        rows += _tagged(f"f{f}", 100)
+    keep = dispatch._stratified_subset(rows, 200)
+    assert len(keep) == 200
+    per = {}
+    for ln in keep:
+        b = json.loads(ln)["bucket"]
+        per[b] = per.get(b, 0) + 1
+    assert len(per) == 12 and min(per.values()) >= 16   # every family lives
+
+
+def test_untagged_slice_is_byte_identical_uniform_law():
+    """Cognition-era corpora carry no bucket: they MUST keep slicing
+    exactly as before the floor (old receipts, old dataset shas)."""
+    rows = [json.dumps({"messages": [{"role": "user", "content": f"n{i}"}]})
+            for i in range(200)]
+    import hashlib as _h
+    limit = (40 / len(rows)) * (1 << 32)
+    want = [ln for ln in rows
+            if int(_h.sha256(ln.encode()).hexdigest()[:8], 16) < limit]
+    got = dispatch._stratified_subset(rows, 40)
+    assert got == want and 20 <= len(want) <= 70

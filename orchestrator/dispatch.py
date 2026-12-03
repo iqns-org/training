@@ -832,6 +832,68 @@ def _sha(path: Path) -> str:
     return storage.sha256_file(path)
 
 
+# F2 (v3, 2026-12-03): family floors. The uniform hash-rank subset
+# preserved the pool's starvation ratios — at sub22000 of a ~27:1 qa
+# pool, xdoc got 19 rows and the zero-scored bench families (each/hops/
+# xdoc) stayed unlearnable AT THE SLICE even after the v2 grammar fix.
+# Zeros are data-starvation, not capability, until the slice proves
+# otherwise. Rows carry "bucket" (bundle stamps it; v3 onward) —
+# untagged corpora (cognition legacy) keep the plain uniform law byte-
+# identical, so old receipts stay reproducible.
+FAMILY_FLOOR = 0.12
+
+
+def _family(line: str) -> str:
+    try:
+        return json.loads(line).get("bucket") or ""
+    except Exception:                                   # noqa: BLE001
+        return ""
+
+
+def _rank(line: str) -> int:
+    return int(hashlib.sha256(line.encode()).hexdigest()[:8], 16)
+
+
+def _stratified_subset(rows: list[str], subset: int) -> list[str]:
+    """Family-floored hash-rank slice. Determinism law unchanged:
+    membership is a function of row BYTES, never position. Each family
+    is guaranteed min(FAMILY_FLOOR, its whole pool) of the slice; the
+    remainder is filled proportionally to leftover pool size (largest-
+    remainder, ties by family name — same bytes, same slice, always)."""
+    fams: dict[str, list[int]] = {}
+    for i, ln in enumerate(rows):
+        fams.setdefault(_family(ln) or "_", []).append(i)
+    if list(fams) == ["_"]:                 # no family labels on board
+        limit = (subset / len(rows)) * (1 << 32)        # -> uniform law
+        return [ln for ln in rows if _rank(ln) < limit]
+    quota = {f: min(len(v), int(subset * FAMILY_FLOOR))
+             for f, v in fams.items()}
+    if sum(quota.values()) > subset:       # pathological family count
+        scale = subset / sum(quota.values())
+        quota = {f: int(q * scale) for f, q in quota.items()}
+    left = subset - sum(quota.values())
+    avail = {f: len(v) - quota[f] for f, v in fams.items()}
+    total_avail = sum(avail.values())
+    extra = dict.fromkeys(fams, 0)
+    if left > 0 and total_avail > 0:
+        raw = {f: left * avail[f] / total_avail for f in fams}
+        for f in fams:
+            extra[f] = min(avail[f], int(raw[f]))
+        rest = left - sum(extra.values())
+        # largest-remainder top-up, deterministic family order
+        for f in sorted(fams, key=lambda k: (-(raw[k] - int(raw[k])), k)):
+            if rest <= 0:
+                break
+            if extra[f] < avail[f]:
+                extra[f] += 1
+                rest -= 1
+    keep: set[int] = set()
+    for f, idxs in fams.items():
+        n = quota[f] + extra[f]
+        keep.update(sorted(idxs, key=lambda i: _rank(rows[i]))[:n])
+    return [ln for i, ln in enumerate(rows) if i in keep]
+
+
 def prepare_dataset(domain: str, mini: bool = False,
                     vol: dict | None = None,
                     subset: int = 0) -> tuple[str, Path, str, int, dict | None]:
@@ -871,14 +933,15 @@ def prepare_dataset(domain: str, mini: bool = False,
         all_rows = src.read_text().splitlines()
         total = len(all_rows)
         if subset < total:
-            limit = (subset / total) * (1 << 32)
-            keep = [ln for ln in all_rows
-                    if int(hashlib.sha256(ln.encode()).hexdigest()[:8],
-                           16) < limit]
+            keep = _stratified_subset(all_rows, subset)
             sub_path = src.with_name(f"{domain}.sub{subset}.jsonl")
             sub_path.write_text("\n".join(keep) + "\n")
             src = sub_path
             lines = len(keep)
+            fams: dict = {}
+            for ln in keep:
+                fams[_family(ln)] = fams.get(_family(ln), 0) + 1
+            print(f"[dispatch] subset {total}->{lines} stratified: {fams}")
     sha = _sha(src)
     if not lines:
         with open(src, "rb") as f:
