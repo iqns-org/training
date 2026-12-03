@@ -519,3 +519,36 @@ construction slices stay (ledger-referenced), queer-era slices are
 `young` (4–10.5 d) and will expire into `stale` by policy, not by hand.
 Bench b0d5aa unaffected — it staged, booted and progressed on the room
 the old lane never had.
+
+## 13. v3 measured (b0d5aa, 2026-12-04)
+
+The comparison the whole v3 cycle was for, on the frozen yardstick
+(`corpora/bench/construction.json`, sha `24ec919e…`, 227 exec questions,
+closed-world fixture golds) and a card-clean pair — both adapters on
+RTX PRO 4000 Blackwell, same bytes, pairs by stamped question id:
+
+| family         | v2 (d8911f) | v3 (b0d5aa) | base |
+|----------------|-------------|-------------|------|
+| abstain        | 0/40        | **15/40**   | 0/40 |
+| counterfactual | 1/40        | **14/40**   | 0/40 |
+| graph-qa       | 0/40        | **14/40**   | 0/40 |
+| graph-each     | 0/40        | 1/40        | 0/40 |
+| graph-hops     | 0/40        | 1/40        | 0/40 |
+| graph-xdoc     | 0/27        | 0/27        | 0/27 |
+| **TOTAL**      | **1/227**   | **45/227**  | 0/227 |
+
+McNemar: v3 vs v2 **44:0, p≈1.1e-13**; v3 vs base 45:0. The F2 bet is
+paid: stamps+floors turned a grammar-mismatch collapse into recoverable
+signal, and abstain (38/40 in-vocab-era display → 0/40 v2-shape → 15/40
+v3) is the grammar-shape signature measured three ways. v2's lone pass
+was counterfactual. Graph multi-hop families stay near floor
+(each/hops 1/40, xdoc 0/27): dose-vs-capability question for 360M, and
+xdoc MEASUREMENT caps at 27 regardless (eval-fuse ceiling, §11) — next
+breadth move is REGISTERING cross-referenced docs in eval, not re-fusing.
+
+Receipts: `corpora/provenance/construction/2026-12-04/
+serve-20261204-b0d5aa.json` (raw pod output, artifact sha `a09b296e…`) +
+`compare-v2-v3-2026-12-04.json` (tables, McNemar math, lineage). Cost
+$0.69 / 72.4 min wall (boot 275 s included). Ship target: merged model
+`nano0:/home/me/models/construction-360m-v3` — QA desk consumes via
+rmcp-models catalog; egress fleet-only (licensed-standards weights).
