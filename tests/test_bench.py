@@ -203,6 +203,48 @@ def test_exec_set_channel():
     assert bench.score("exec", partial, qe) == "FAIL"
 
 
+# ── v2 face (KB-LANE §10, 2026-12-03): the v3 yardstick mints MATCH /
+#    COLLECT / multi-term RETURN golds — the scorer must grade every
+#    channel, and legacy v1 programs must NOT score against v2 ctxs ────
+
+CTX2 = ("@PREFIX kb: <urn:kb:entity#>\n@PREFIX kbv: <urn:kb:vocab#>\n"
+        "IQ <urn:kb:world> {\n    LEARN {\n"
+        "        kb:a kbv:p kb:b .\n        kb:b kbv:r kb:e .\n"
+        "        kb:d kbv:q kb:e .\n        kb:d kbv:q kb:f .\n    }\n}")
+GOLD2 = ("MATCH IN <urn:kb:world> { kb:a kbv:p my:?v . } AS my:?v.\n"
+         "RETURN my:?v.")
+EACH2 = ("MATCH IN <urn:kb:world> { kb:d kbv:q my:?v . } AS my:?v.\n"
+         "COLLECT my:?v AS my:?set.\nRETURN my:?set.")
+PAIR2 = ("MATCH IN <urn:kb:world> { kb:a kbv:p my:?m . my:?m kbv:r my:?o . }"
+         " AS my:?m, my:?o.\nRETURN my:?m, my:?o.")
+
+
+def test_exec_v2_lookup_and_pair():
+    assert bench.score("exec", GOLD2, q(ctx=CTX2, gold=GOLD2)) == "PASS"
+    # wrong predicate finds nothing -> not the gold answer
+    wrong = GOLD2.replace("kbv:p", "kbv:z")
+    assert bench.score("exec", wrong, q(ctx=CTX2, gold=GOLD2)) == "FAIL"
+    assert bench.score("exec", PAIR2, q(ctx=CTX2, gold=PAIR2)) == "PASS"
+    # pair in the wrong ORDER is a different answer (returned compared
+    # exactly — the channel is positional, like the v1 BIND list was)
+    swapped = PAIR2.replace("RETURN my:?m, my:?o.", "RETURN my:?o, my:?m.")
+    assert bench.score("exec", swapped, q(ctx=CTX2, gold=PAIR2)) == "FAIL"
+
+
+def test_exec_v2_set_channel():
+    qe = q(ctx=CTX2, gold=EACH2)
+    assert bench.score("exec", EACH2, qe) == "PASS"
+    # a v1 EMIT-channel answer earns NOTHING against a v2 COLLECT gold:
+    # the ctx has no WORLD block, the loop derives no rows, the returned
+    # list is the only channel that matches — cross-version golds cannot
+    # silently co-score (the same law that keeps the fixtures honest)
+    assert bench.score("exec", EACH_GOLD, qe) == "FAIL"
+    # partial fold (one member) fails the set exactly like v1's partial EMIT
+    partial = ("MATCH IN <urn:kb:world> { kb:d kbv:q my:?v . } AS my:?v.\n"
+               "RETURN my:?v.")                      # 2 rows, no COLLECT
+    assert bench.score("exec", partial, qe) == "FAIL"
+
+
 
 def test_exec_composition_and_error():
     assert bench.score("not:exec", "prose refusal", q()) == "PASS"

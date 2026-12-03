@@ -406,10 +406,8 @@ def test_graph_bridge_all_multivalue_refuses_cleanly(synth, tree, tmp_path):
                       if (out / "nl-to-ir" / "allmulti-w0--each.json").exists()
                       else out / "nl-to-ir" / "allmulti--each.json").read_text())
     assert rec["id"].endswith("--each")
-    exp = rec["assert"]["emitted"]
-    assert exp == "{domain.emitted}"
-    got = rec["variants"]["domain"][0]["emitted"]
-    assert [e["args"][0] for e in got] == ["my:c1", "my:c2"]
+    assert rec["assert"]["returned"] == "{domain.set}"
+    assert rec["variants"]["domain"][0]["set"] == ["my:c1", "my:c2"]
 
 
 # ── reading discipline + set families (2026-12-02 improvement pass) ────
@@ -429,7 +427,8 @@ DIVS = (
 def test_each_family_lands_full_set(synth, tree, tmp_path):
     """Multi-valued pairs are the STRUCTURE of law graphs (one division,
     many parts). The each family templates them; gold = the complete
-    sorted object set via the declared-EVENT EMIT channel."""
+    sorted object set via the v2 COLLECT fold (KB-LANE §10 — the
+    EVENT/EACH/EMIT loop it replaced is retired grammar)."""
     scen, out, tmp = tree
     ttl = tmp_path / "divs.ttl"
     ttl.write_text(DIVS)
@@ -439,11 +438,15 @@ def test_each_family_lands_full_set(synth, tree, tmp_path):
     rec = json.loads((out / "nl-to-ir" / "divs--each.json").read_text())
     entry = rec["variants"]["domain"][0]
     assert entry["subj"] == "kb:div_b" and entry["pred"] == "kbv:has_member_part"
-    assert [e["args"][0] for e in entry["emitted"]] == \
-        ["kb:sec_1", "kb:sec_2", "kb:sec_3"]          # sorted-state order
+    assert entry["set"] == ["kb:sec_1", "kb:sec_2", "kb:sec_3"]
+    assert rec["assert"]["returned"] == "{domain.set}"
     prog = rec["messages"][2]["content"]
-    assert "EVENT my:found." in prog and "EMIT my:found(my:?v)" in prog
-    assert "PREFIX my:" in rec["messages"][0]["content"]   # ctx declares it
+    assert "MATCH IN <urn:kb:world>" in prog
+    assert "COLLECT my:?v AS my:?set.\nRETURN my:?set." in prog
+    assert "EVENT" not in prog and "EACH" not in prog and "EMIT" not in prog
+    ctx = rec["messages"][0]["content"]
+    assert "@PREFIX kb:" in ctx and "IQ <urn:kb:world> {" in ctx
+    assert "WORLD {" not in ctx and "MEMORY" not in ctx   # v1 face dead
 
 
 def test_decoys_join_ctx_not_gold(synth, tree, tmp_path):
@@ -487,11 +490,13 @@ def test_fuse_blends_two_docs(synth, tree, tmp_path):
         and stats["preflight_fail"] == []
     xdocs = json.loads((out / "nl-to-ir" /
                         "fuse-5-4--xdocs.json").read_text())
-    got = xdocs["assert"]["emitted"]
-    assert sorted(e["args"][0] for e in got) == ["iso-a", "iso-b"]
+    assert xdocs["assert"]["returned"] == ["iso-a", "iso-b"]
+    assert "COLLECT my:?d AS my:?docs." in xdocs["messages"][2]["content"]
     xhop = json.loads((out / "nl-to-ir" /
                        "fuse-5-4--xhop.json").read_text())
     assert xhop["assert"]["returned"] == ["k2:participation", "iso-b"]
+    assert "kbv:sameAs my:?m . my:?m kbv:sourceDoc" in \
+        xhop["messages"][2]["content"]              # one MATCH, two triples
     assert (out / "abstain" /
             "fuse-5-4--xabst.json").exists()
 
@@ -537,6 +542,168 @@ def test_literal_escape_roundtrip(synth, tree, tmp_path):
                               "--out", str(out), "--max-each", "0"])
     assert code == 0 and stats["preflight_fail"] == []
     assert stats["templates"] >= 1
+
+
+# ---- namespace profile + reader gate (2026-12-03, KB-LANE §10) ---------
+
+
+def test_ns_profile_interpolates_every_byte(synth, tree, tmp_path):
+    """Namespaces are CLIENT config: root IRI, variable prefix and
+    provenance vocab flow from --ns into ctx and gold alike — no minted
+    byte may carry the default urn when a profile is in force."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--ns", "graph=urn:client:docs,var=q,vocab=p",
+                              "--out", str(out)])
+    assert code == 0 and stats["preflight_fail"] == []
+    assert stats["ns"]["construction"]["graph"] == "urn:client:docs"
+    rec = json.loads((out / "nl-to-ir" / "divs--qa.json").read_text())
+    ctx, prog = rec["messages"][0]["content"], rec["messages"][2]["content"]
+    assert "IQ <urn:client:docs> {" in ctx
+    assert "MATCH IN <urn:client:docs>" in prog and "q:?v" in prog
+    assert "urn:kb:world" not in ctx + prog and " my:" not in prog
+    each = json.loads((out / "nl-to-ir" / "divs--each.json").read_text())
+    assert "COLLECT q:?v AS q:?set." in each["messages"][2]["content"]
+
+
+def test_ns_ledger_profile_is_authority(synth, tree, tmp_path, monkeypatch):
+    """Corpora law: client config lives with the corpus — a
+    ledger/<domain>/NS.json needs no flag to bind."""
+    scen, out, tmp = tree
+    led = tmp_path / "ledger" / "acme"
+    led.mkdir(parents=True)
+    (led / "NS.json").write_text(json.dumps({"graph": "urn:acme:g",
+                                             "var": "z"}))
+    monkeypatch.setattr(synth, "LEDGER_ROOT", tmp_path / "ledger")
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "acme",
+                              "--out", str(out)])
+    assert code == 0 and stats["preflight_fail"] == []
+    rec = json.loads((out / "nl-to-ir" / "divs--qa.json").read_text())
+    assert "IQ <urn:acme:g>" in rec["messages"][0]["content"]
+    assert "z:?v" in rec["messages"][2]["content"]
+
+
+def test_ns_invalid_dies_before_minting(synth, tree, tmp_path):
+    """A broken profile poisons EVERY template — fail at the edge with
+    the offending value named, before a byte is written."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    for bad in ("graph=urn:bad graph", "var=9bad", "boguskey=1"):
+        with pytest.raises(SystemExit):
+            run(synth, ["graph", str(ttl), "--domain", "x",
+                        "--ns", bad, "--out", str(out)])
+        assert not (out / "nl-to-ir").exists()
+
+
+def test_iq_gate_rejects_and_warns_offline(synth, tree, tmp_path,
+                                           monkeypatch, capsys):
+    """The gate law: a REJECTING reader zeroes the mint with every id
+    recorded (grammar break ≠ gold break); a MISSING reader warns once on
+    stderr and proceeds — loud skip, never a silent pass."""
+    scen, out, tmp = tree
+    ttl = tmp_path / "divs.ttl"
+    ttl.write_text(DIVS)
+    fake = tmp_path / "fake-iq"
+    fake.write_text("#!/bin/sh\necho 'E_SYNTAX boom' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("IQ_BIN", str(fake))
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["templates"] == 0
+    assert stats["preflight_fail"] == []          # fixture said YES...
+    assert stats["gate_fail"] and "divs--qa" in stats["gate_fail"][0]
+    assert "E_SYNTAX" in stats["gate_fail"][0]    # ...the reader said NO
+    monkeypatch.setenv("IQ_BIN", str(tmp_path / "no-such-iq"))
+    monkeypatch.setattr(synth, "_IQ_MISSING_WARNED", False)
+    code, stats = run(synth, ["graph", str(ttl), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["templates"] >= 1
+    assert "gate_fail" not in stats
+    assert "IQ GATE OFFLINE" in capsys.readouterr().err
+
+
+def test_fuse_alias_collision_avoided(synth, tree, tmp_path):
+    """A client graph legitimately declaring k1: used to have its mapping
+    SILENTLY STOLEN by our alias (merged worlds, wrong IRIs). The alias
+    base now advances past every collision; the client keeps its own."""
+    scen, out, tmp = tree
+    src = tmp_path / "graphs"
+    src.mkdir()
+    (src / "d1.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix k1: <http://client/legacy#>.\n"
+        "@prefix rdfs: <http://x/rdf-schema#>.\n"
+        'kb:consult rdfs:label "5.4 worker consultation" .\n'
+        "kb:consult kbv:requires k1:legacy-node .\n")
+    (src / "d2.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://x/rdf-schema#>.\n"
+        'kb:participation rdfs:label "5.4 participation" .\n'
+        "kb:participation kbv:feeds kb:review .\n")
+    code, stats = run(synth, ["fuse", str(src), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and not stats["preflight_fail"] \
+        and not stats["refused"] and stats["templates"] >= 1
+    xdocs = json.loads((out / "nl-to-ir" / "fuse-5-4--xdocs.json").read_text())
+    ctx = xdocs["messages"][0]["content"]
+    assert "@PREFIX z1: <urn:kb:entity#>" in ctx      # our alias moved to z
+    assert "@PREFIX k1: <http://client/legacy#>" in ctx  # theirs survives
+    assert "z1:consult kbv:requires k1:legacy-node" in ctx
+    assert "z1:consult" in ctx and xdocs["assert"]["returned"] == ["d1", "d2"]
+
+
+def test_fuse_prefix_conflict_refused(synth, tree, tmp_path):
+    """Two members mapping one prefix NAME to different IRIs cannot
+    make an honest sameAs claim — the cluster is refused and recorded,
+    not silently last-writer-merged."""
+    scen, out, tmp = tree
+    src = tmp_path / "graphs"
+    src.mkdir()
+    (src / "a.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://one/schema#>.\n"
+        'kb:x rdfs:label "9.9 alpha" .\nkb:x kbv:p kb:y .\n')
+    (src / "b.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://two/schema#>.\n"
+        'kb:m rdfs:label "9.9 beta" .\nkb:m kbv:q kb:n .\n')
+    code, stats = run(synth, ["fuse", str(src), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["clusters"] == 1
+    assert stats["refused"] and "rdfs" in stats["refused"][0]
+    assert stats["templates"] == 0
+
+
+def test_fuse_code_re_override(synth, tree, tmp_path):
+    """The join-key SHAPE is a domain assumption (ISO/NCC numbering by
+    default) — clients fusing accession numbers say so once, and the
+    cluster lands under the new key."""
+    scen, out, tmp = tree
+    src = tmp_path / "graphs"
+    src.mkdir()
+    (src / "a.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://x/rdf-schema#>.\n"
+        'kb:x rdfs:label "ACC-7713 concrete pour" .\nkb:x kbv:p kb:y .\n')
+    (src / "b.ttl").write_text(
+        "@prefix kb: <urn:kb:entity#>.\n@prefix kbv: <urn:kb:vocab#>.\n"
+        "@prefix rdfs: <http://x/rdf-schema#>.\n"
+        'kb:m rdfs:label "ACC-7713 cold joint" .\nkb:m kbv:q kb:n .\n')
+    code, stats = run(synth, ["fuse", str(src), "--domain", "construction",
+                              "--out", str(out)])
+    assert code == 0 and stats["clusters"] == 0     # NCC/ISO shape: no join
+    code, stats = run(synth, ["fuse", str(src), "--domain", "construction",
+                              "--code-re", r"ACC-\d+", "--out", str(out)])
+    assert code == 0 and stats["clusters"] == 1 \
+        and stats["templates"] >= 1 and not stats["preflight_fail"]
+    xdocs = json.loads((out / "nl-to-ir" / "fuse-acc-7713--xdocs.json"
+                        ).read_text())
+    assert xdocs["assert"]["returned"] == ["a", "b"]
 
 
 # ---- 2026-12-03 restructure seams: authority resolves by location ----

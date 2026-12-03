@@ -37,7 +37,9 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -656,7 +658,13 @@ def preflight(rec):
                     check.Fixture().run(combined)
                     raise AssertionError("expected non-derivability, ran fine")
                 except AssertionError as exc:
-                    assert "0 rows" in str(exc) or "expected non-derivability" in str(exc), exc
+                    # zero-row signals differ by face: v1 READ says
+                    # "N rows" (explicit-cardinality law), v2 MATCH AS
+                    # says "MATCH bound nothing" (result-set contract) —
+                    # accept BOTH, reject silence
+                    assert ("0 rows" in str(exc)
+                            or "MATCH bound nothing" in str(exc)
+                            or "expected non-derivability" in str(exc)), exc
                     if "expected non-derivability" in str(exc):
                         raise
             else:
@@ -953,11 +961,13 @@ def cmd_rows(args):
 
 RDF_PREFIX = "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>."
 
-# The each/fuse set golds EMIT my:found(...) - an IRI in the `my:`
-# namespace, so every ctx that carries such a gold must DECLARE the
-# prefix or ir-ast-sanity fails E1_UNDECLARED_PREFIX (probe-pinned
-# 2026-12-02). Kept out of non-EACH ctxs so their bytes stay stable.
-MY_PREFIX = "PREFIX my: <urn:kb:mine#>."
+# The each/fuse set golds EMIT my:found(...) — an IRI in the `my:`
+# namespace, so a v1 ctx carrying such a gold had to DECLARE the prefix
+# or ir-ast-sanity failed E1_UNDECLARED_PREFIX. IQIR v2 (KB-LANE §10)
+# retired the EMIT machinery: set golds are MATCH+COLLECT, whose
+# `my:?v` VARIABLES need no @PREFIX declaration (probed rc=0), so the
+# MY_PREFIX/_each_ctx workaround is dead — if a client graph declares
+# its own my:, its line passes through untouched.
 
 QA_PHRASINGS = [
     "What is the {domain.plabel} of the {domain.slabel}?",
@@ -1047,8 +1057,10 @@ def parse_ttl(text):
                     # too. Hand-decoding would drift (it did: a \\n
                     # label in WHS regs failed 6 windows' golds).
                     try:
-                        _d = ir.parse(f'READ WORLD kb:x kbv:z "{val}" . ONE.')
-                        val = _d["body"][0]["triple"]["object"]["value"]
+                        _d = ir.parse(
+                            f'MATCH IN <urn:kb:probe> {{ kb:x kbv:z "{val}" . }}'
+                            " AS my:?v.")
+                        val = _d["body"][0]["pattern"][0]["object"]["value"]
                     except Exception:                    # noqa: BLE001
                         pass    # undecodable stays raw; preflight rejects
                                 # any row depending on it — LOUD, not wrong
@@ -1074,11 +1086,160 @@ def parse_ttl(text):
     return lines, facts, skipped, rdf_used
 
 
-def ttl_context(prefix_lines, triples):
-    """prefix_lines + a WORLD block over (s, p, o_ir, _native) facts."""
-    return ("\n".join(prefix_lines) + "\nWORLD {\n"
-            + "".join(f"    {s} {p} {o} .\n" for s, p, o, _ in triples)
-            + "}\nMEMORY {}")
+# ── namespace profile (KB-LANE §10) ─────────────────────────────────────
+# Every IRI the construction lane WRITES is a client decision, not a
+# fact of nature: urn:kb:* is OUR working scheme and it will change per
+# deployment. So none of it is a literal in the gold templates — it all
+# interpolates from one resolved profile. The v1 face (WORLD/MEMORY
+# blocks, READ, EACH/EMIT) stays executable in the fixture for the
+# legacy corpus, but NEW bytes are v2-only, and `my:?v` VARIABLES need
+# no @PREFIX declaration (probed rc=0) — the EMIT-IRI machinery died
+# with COLLECT.
+NS_DEFAULTS = {
+    "graph": "urn:kb:world",        # closed-world root every gold MATCHes IN
+    "var": "my",                    # variable namespace
+    "vocab": "kbv",                 # synthetic provenance vocab (sourceDoc/sameAs)
+    "vocab_iri": "urn:kb:vocab#",   # its IRI — guaranteed declared in fused ctxs
+    "entity": "kb",                 # preferred entity-prefix name (fuse alias, cf alts)
+}
+
+
+def load_ns(args, domain):
+    """Resolve the namespace profile: NS_DEFAULTS < ledger/<domain>/NS.json
+    < --ns (a JSON file path, or inline k=v,k=v for experiments — client
+    authority lives with the corpus, the flag is for the person holding it).
+    Malformed values die HERE, not mid-corpus: a broken graph IRI or prefix
+    name would silently poison every template, and the iq gate would blame
+    the grammar."""
+    nsp = dict(NS_DEFAULTS)
+    for src in ((LEDGER_ROOT / domain / "NS.json") if domain else None,
+                getattr(args, "ns", "") or None):
+        if src is None or src == "":
+            continue
+        if Path(src).is_file():
+            prof = json.loads(Path(src).read_text())
+        elif "=" in str(src):
+            prof = dict(kv.split("=", 1) for kv in str(src).split(","))
+        elif src == LEDGER_ROOT / domain / "NS.json":
+            continue        # an absent ledger profile is normal, not an error
+        else:
+            raise SystemExit(f"--ns: not a file and not k=v pairs: {src!r}")
+        unknown = set(prof) - set(NS_DEFAULTS)
+        if unknown:
+            raise SystemExit(f"NS profile {src}: unknown keys {sorted(unknown)}"
+                             f" (known: {sorted(NS_DEFAULTS)})")
+        nsp.update({k: str(v) for k, v in prof.items()})
+    if not nsp["graph"] or re.search("""[\\s<>{}"'`|^\\\\]""", nsp["graph"]):
+        raise SystemExit(f"NS graph must be a bare IRI: {nsp['graph']!r}")
+    for key in ("var", "vocab", "entity"):
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", nsp[key]):
+            raise SystemExit(f"NS {key} must be a prefix name: {nsp[key]!r}")
+    if nsp["var"] in (nsp["vocab"], nsp["entity"]):
+        raise SystemExit("NS var must differ from vocab/entity "
+                         "(variables and facts share every ctx namespace)")
+    return nsp
+
+
+def _ns_tokens(nsp):
+    """The three fragments gold templates interpolate — one place builds
+    them so no family can drift a root IRI away from its ctx."""
+    return (f"MATCH IN <{nsp['graph']}>", nsp["var"], nsp["vocab"])
+
+
+_IQ_MISSING_WARNED = False
+
+
+def _iq_bin():
+    b = os.environ.get("IQ_BIN", "")
+    cand = Path(b) if b else Path.home() / "bin" / "iq"
+    return str(cand) if cand.is_file() else ""
+
+
+def _iq_gate(ctx, prog, rec_id, stats):
+    """Reader-of-record gate (KB-LANE §10): every minted (ctx, program)
+    pair must pass `iq inspect` rc=0 BEFORE entering the corpus — the
+    namespace profile and the v2 shapes stay honest against the REAL
+    reader, not just our fixture. A missing binary is a LOUD skip
+    (stderr, once), never a silent pass."""
+    global _IQ_MISSING_WARNED
+    b = _iq_bin()
+    if not b:
+        if not _IQ_MISSING_WARNED:
+            print("IQ GATE OFFLINE: reader not found (set IQ_BIN or install "
+                  "~/bin/iq) — minted templates enter the corpus UNGATED",
+                  file=sys.stderr)
+            _IQ_MISSING_WARNED = True
+        return True
+    path = Path(tempfile.gettempdir()) / "synth-iq-gate.iq"
+    path.write_text(ctx.rstrip() + "\n" + prog + "\n", encoding="utf-8")
+    try:
+        r = subprocess.run([b, "inspect", str(path)], capture_output=True,
+                           text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        stats.setdefault("gate_fail", []).append(f"{rec_id}: runner: {exc}")
+        return False
+    if r.returncode != 0:
+        why = (r.stderr or r.stdout).strip().replace("\n", " ")[:300]
+        stats.setdefault("gate_fail", []).append(f"{rec_id}: {why}")
+        return False
+    return True
+
+
+def _iq_sample(rec):
+    """Concrete (ctx, program) pair of a template: first domain entry
+    expanded — the gate needs real bytes, placeholders are client text.
+    abstain golds are prose refusals (NOT DERIVABLE + gap sentence): the
+    IR to gate is the not-derivable probe program in the assertion.
+    conflict golds are prose too, but their CTX is minted IR — gate the
+    ctx alone (empty program). Other systems (cognition mutation lanes)
+    return None: the gate is grammar law for the KB families, not a
+    prose judge."""
+    try:
+        task = rec.get("system")
+        if task not in ("nl-to-ir", "abstain", "conflict"):
+            return None
+        pool = {"domain": rec["variants"]["domain"][0]}
+        ctx = check.expand(rec["messages"][0]["content"], pool)
+        if task == "abstain":
+            return ctx, check.expand(rec["assert"]["program"], pool)
+        if task == "conflict":
+            return ctx, ""
+        return ctx, check.expand(rec["messages"][2]["content"], pool)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def _mint_ok(rec, stats, root, verify=None):
+    """The mint law (KB-LANE §10): a template enters the corpus only if
+    the FIXTURE accepts every expansion AND the READER (`iq inspect`)
+    accepts a concrete sample. Both failure classes are recorded — a v3
+    forensics run must be able to tell a grammar break from a gold
+    break; a stage that cannot distinguish them cannot fix either."""
+    ok = (verify or _verify_scenario)(rec)
+    if not ok:
+        stats["preflight_fail"].append(rec["id"])
+        return False
+    pair = _iq_sample(rec)
+    if pair is not None and not _iq_gate(pair[0], pair[1], rec["id"], stats):
+        return False
+    write_template(rec, root)
+    return True
+
+
+def ttl_context(prefix_lines, triples, nsp):
+    """prefix_lines + an IQ root whose LEARN block carries the facts
+    (v2 face): roots are SETUP — the fixture materializes them into the
+    named graph before any program node runs, so golds never see them
+    as world_add deltas (the bench channel law). The root IRI comes from
+    the namespace profile, never a literal."""
+    lines = []
+    for ln in prefix_lines:
+        ln = ln.strip()
+        lines.append("@" + ln.rstrip(".")
+                     if ln.startswith("PREFIX ") else ln)
+    body = "".join(f"        {s} {p} {o} .\n" for s, p, o, _ in triples)
+    return ("\n".join(lines) + f"\nIQ <{nsp['graph']}> {{\n"
+            "    LEARN {\n" + body + "    }\n}")
 
 
 def label(term):
@@ -1093,16 +1254,6 @@ def _quote(v):
     s = (v.replace("\\", "\\\\").replace('"', '\\"')
          .replace("\n", "\\n").replace("\t", "\\t"))
     return f'"{s}"'
-
-
-def _each_ctx(prefix_lines, rows):
-    """ctx for set-channel (EACH/EMIT) golds: additionally declares the
-    my: namespace — EMIT my:found(...) is an IRI in it and sanity fails
-    E1_UNDECLARED_PREFIX otherwise — but NEVER a duplicate: a source
-    graph that uses its own my: prefix keeps its single declaration."""
-    has_my = any(re.match(r"PREFIX my:", ln) for ln in prefix_lines)
-    return ttl_context(prefix_lines if has_my else
-                       prefix_lines + [MY_PREFIX], rows)
 
 
 # ── reading discipline (2026-12-02 improvement pass) ────────────────────
@@ -1159,44 +1310,73 @@ _CODE_RE = re.compile(
     r")(?![\w.])")
 
 
-def _fuse_codes(facts):
+def _fuse_codes(facts, code_re=None):
     """(subj, CODE, lowered label) for entities carrying a clause-code-
     shaped label. A sameAs edge is an identity CLAIM, so only exact code
-    equality joins, codes need a digit, and single letters never qualify."""
+    equality joins, codes need a digit, and single letters never qualify.
+    The code SHAPE is a domain assumption (ISO/NCC numbering by default):
+    clients fuse on other identity keys, so --code-re overrides it."""
+    rx = code_re or _CODE_RE
     out = []
     for s, p, o, native in facts:
         if "label" not in p:
             continue
         raw = str(native if native is not None else o).strip('"')
-        m = _CODE_RE.search(raw)
-        code = m.group(1).upper() if m else ""
+        m = rx.search(raw)
+        # a client-supplied regex without a capture group names the WHOLE
+        # match as the key — never IndexError mid-corpus
+        code = (m.group(1) if m.re.groups else m.group(0)).upper() if m else ""
         if len(code) >= 3 and any(ch.isdigit() for ch in code):
             out.append((s, code, raw.lower()))
     return out
 
 
-def _fuse_cluster(code, members, graphs):
+def _fuse_cluster(code, members, graphs, nsp, max_lines=26):
     """members = [(doc_name, subj)] (2-4 of them), graphs = {name:
     (prefix_lines, facts)} — returns (prefix_lines, facts, labels, subs)
     of ONE fused cluster world: each source's entity prefix aliased
-    k1/k2/… (a shared name would silently MERGE worlds), member facts
-    copied under the alias (26-line cap: a fused ctx must fit the
-    sequence budget), one kbv:sourceDoc STRING per member (the
-    "which document" answer is readable, not a dangling _doc node),
-    and a sameAs STAR hub->member so every hop crosses documents.
-    subs = aliased member subjects in order — golds need them."""
+    (the alias base AVOIDS every prefix any member declares — a client
+    graph legitimately using k1: must not silently lose its own
+    declarations to our alias), member facts copied under the alias
+    (max_lines cap: a fused ctx must fit the sequence budget), one
+    <vocab>:sourceDoc STRING per member (the "which document" answer
+    is readable, not a dangling _doc node), and a sameAs STAR whose
+    hub is the first member so every hop crosses documents. Prefix
+    NAMES that two members map to DIFFERENT IRIs abort the cluster
+    (ValueError): a sameAs edge is an identity claim, and a world
+    where rdfs: means two things can make none. <vocab>: is guaranteed
+    declared. subs = aliased member subjects in order — golds need
+    them. All namespaces come from the profile, never literals."""
     facts, labels, head, subs = [], {}, {}, []
+    docp, samep = f"{nsp['vocab']}:sourceDoc", f"{nsp['vocab']}:sameAs"
+    used = set()
+    for name, _s in members:
+        plines0, _f0 = graphs[name]
+        used.update(m.group(1) for ln in plines0
+                    if (m := re.match(r"PREFIX (\S+): ", ln)))
+    # one alias base per cluster, first letter whose k<i> forms are all
+    # free (deterministic: same members, same aliases, same golds)
+    base = next((c for c in "kzqxjvwum"
+                 if not any(c + str(i) in used for i in range(1, 11))), "a")
+
+    def _head(p, iri):
+        if p in head and head[p] != iri:
+            raise ValueError(f"prefix {p} maps to two IRIs in the "
+                             f"{code} cluster — refusing to join")
+        head[p] = iri
+
     for i, (name, s) in enumerate(members, 1):
         plines, pfacts = graphs[name]
         names = [m.group(1) for ln in plines
                  if (m := re.match(r"PREFIX (\S+): ", ln))]
-        # the ENTITY prefix is kb: BY CANONICAL CONVENTION, not merely
-        # "the first line" — real graphs declare Entities: (a predicate
-        # vocabulary, alphabetically first) and aliasing THAT would both
-        # merge worlds and leave Entities: undeclared in the fused ctx
-        # (E1, caught against the real kernel 2026-12-02)
-        ent = "kb" if "kb" in names else (names[0] if names else "kb")
-        pfx = f"k{i}"
+        # the ENTITY prefix is the profile's choice BY CONVENTION, not
+        # merely "the first line" — real graphs lead with Entities: (a
+        # predicate vocabulary, alphabetically first) and aliasing THAT
+        # would both merge worlds and leave Entities: undeclared in the
+        # fused ctx (E1, caught against the real kernel 2026-12-02)
+        ent = (nsp["entity"] if nsp["entity"] in names
+               else (names[0] if names else nsp["entity"]))
+        pfx = f"{base}{i}"
 
         def rs(x, _ent=ent, _pfx=pfx):
             return (f"{_pfx}:{x.split(':', 1)[1]}"
@@ -1204,22 +1384,23 @@ def _fuse_cluster(code, members, graphs):
         for ln in plines:
             m = re.match(r"PREFIX (\S+): <([^>]*)>", ln)
             if m:
-                head[m.group(1) if m.group(1) != ent else pfx] = m.group(2)
+                _head(m.group(1) if m.group(1) != ent else pfx, m.group(2))
         copied = 0
         for s2, p2, o2, native in pfacts:
-            if s2 != s or copied >= 26:
+            if s2 != s or copied >= max_lines:
                 continue
             facts.append((rs(s2), p2, rs(o2) if native is None
                           and o2.startswith(ent + ":") else o2, native))
             labels[rs(s2)] = label(s2)
             copied += 1
-        facts.append((rs(s), "kbv:sourceDoc", f'"{name}"', name))
+        facts.append((rs(s), docp, f'"{name}"', name))
         subs.append(rs(s))
     hub = subs[0]
     for sub in subs[1:]:
-        facts.append((hub, "kbv:sameAs", sub, None))
-        facts.append((sub, "kbv:sameAs", hub, None))
-    prefix_lines = [f"PREFIX {p}: <{ns}>." for p, ns in sorted(head.items())]
+        facts.append((hub, samep, sub, None))
+        facts.append((sub, samep, hub, None))
+    head.setdefault(nsp["vocab"], nsp["vocab_iri"])
+    prefix_lines = [f"PREFIX {p}: <{iri}>." for p, iri in sorted(head.items())]
     return prefix_lines, facts, labels, subs
 
 
@@ -1232,6 +1413,8 @@ def cmd_graph(args):
     for f in files:
         stats["files"] += 1
         domain = args.domain or slug(f.stem)
+        nsp = load_ns(args, domain)
+        stats.setdefault("ns", {})[domain] = nsp
         prefix_lines, facts_all, skipped, _rdf = parse_ttl(f.read_text())
         stats["skipped"] += skipped
         if not facts_all:
@@ -1250,6 +1433,10 @@ def cmd_graph(args):
                   if len(facts_all) > win else [facts_all])
         for wi, facts in enumerate(chunks):
             wid = "" if len(chunks) == 1 else "-w%d" % wi
+            # ── v2 namespace tokens (KB-LANE §10): IN is the MATCH scope,
+            # V the variable namespace, VO the synthetic provenance vocab —
+            # ALL golds interpolate these, none carries a literal IRI.
+            IN, V, VO = _ns_tokens(nsp)
             # reading discipline: decoy near-twins from sibling windows join
             # the ctx; the row set then shuffles deterministically (golds
             # recompute FROM the ctx — answers cannot drift with order).
@@ -1257,10 +1444,7 @@ def cmd_graph(args):
             rng = random.Random(f"{gsha}:{stem}:{wi}")
             decoy = _decoys(facts_all, facts, args.decoys, rng)
             ctx_facts = _shuffled(list(facts) + decoy, rng)
-            ctx = ttl_context(prefix_lines, ctx_facts)
-            # the each-family ctx additionally declares `my:` (EMIT event
-            # IRI) — sanity's E1 gate; other golds never reference my: IRIs
-            ctx_each = _each_ctx(prefix_lines, ctx_facts)
+            ctx = ttl_context(prefix_lines, ctx_facts, nsp)
             # Cardinality discipline (measured 2026-12-01, first REAL fleet
             # graph through this bridge — KB-LANE demo): the fixture
             # evaluator's ONE. law asserts exactly one row, but extracted
@@ -1284,8 +1468,8 @@ def cmd_graph(args):
                     "slabel": label(s), "plabel": label(p),
                 })
             if entries:
-                stmts = ("READ WORLD {domain.subj} {domain.pred} my:?v . ONE.\n"
-                         "RETURN my:?v.")
+                stmts = (f"{IN} {{ {{domain.subj}} {{domain.pred}} {V}:?v ."
+                         f" }} AS {V}:?v.\nRETURN {V}:?v.")
                 rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--qa",
                                     "QA", [
                     {"role": "assistant", "content": ctx},
@@ -1297,11 +1481,8 @@ def cmd_graph(args):
                 rec["id"] = f"graph/{domain}/{stem}{wid}--qa"
                 rec["comment"] = f"graph QA over {f.name}@{gsha} (FRAMEWORK P4)"
                 rec["variants"] = {"domain": entries, "phrasing": QA_PHRASINGS}
-                if _verify_scenario(rec):
-                    write_template(rec, out_root)
+                if _mint_ok(rec, stats, out_root):
                     stats["templates"] += 1
-                else:
-                    stats["preflight_fail"].append(rec["id"])
             # hop-2: s -> m -> o chains through shared entity nodes
             by_subj = {}
             for s, p, o, native in facts:
@@ -1319,10 +1500,9 @@ def cmd_graph(args):
                                      "slabel": label(s),
                                      "p1label": label(p1), "p2label": label(p2)})
             if hops:
-                stmts = ("READ WORLD {domain.subj} {domain.p1} my:?m . ONE.\n"
-                         "READ WORLD my:?m {domain.p2} my:?o . ONE.\n"
-                         "BIND my:?pair = [my:?m, my:?o].\n"
-                         "RETURN my:?pair.")
+                stmts = (f"{IN} {{ {{domain.subj}} {{domain.p1}} {V}:?m ."
+                         f" {V}:?m {{domain.p2}} {V}:?o . }} AS {V}:?m,"
+                         f" {V}:?o.\nRETURN {V}:?m, {V}:?o.")
                 rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--hops",
                                     "HOPS", [
                     {"role": "assistant", "content": ctx},
@@ -1334,11 +1514,8 @@ def cmd_graph(args):
                 rec["id"] = f"graph/{domain}/{stem}{wid}--hops"
                 rec["comment"] = f"hop-ladder over {f.name}@{gsha} (FRAMEWORK P6)"
                 rec["variants"] = {"domain": hops, "phrasing": HOP_PHRASINGS}
-                if _verify_scenario(rec):
-                    write_template(rec, out_root)
+                if _mint_ok(rec, stats, out_root):
                     stats["templates"] += 1
-                else:
-                    stats["preflight_fail"].append(rec["id"])
             # hop-3 (r3 depth ladder): s -> m -> n -> o through TWO shared
             # hub nodes; the bench hop2/hop-count questions need chains the
             # two-step rows never compose. Same law as hop-2: every answer is
@@ -1366,11 +1543,10 @@ def cmd_graph(args):
                                 "p2label": label(p2), "p3label": label(p3),
                                 "m2label": label(n)})
             if hops3:
-                stmts = ("READ WORLD {domain.subj} {domain.p1} my:?m . ONE.\n"
-                         "READ WORLD my:?m {domain.p2} my:?n . ONE.\n"
-                         "READ WORLD my:?n {domain.p3} my:?o . ONE.\n"
-                         "BIND my:?trio = [my:?m, my:?n, my:?o].\n"
-                         "RETURN my:?trio.")
+                stmts = (f"{IN} {{ {{domain.subj}} {{domain.p1}} {V}:?m ."
+                         f" {V}:?m {{domain.p2}} {V}:?n . {V}:?n {{domain.p3}}"
+                         f" {V}:?o . }} AS {V}:?m, {V}:?n, {V}:?o.\n"
+                         f"RETURN {V}:?m, {V}:?n, {V}:?o.")
                 rec = make_template("nl-to-ir", f"graph.{domain}.{stem}{wid}--hops3",
                                     "HOPS3", [
                     {"role": "assistant", "content": ctx},
@@ -1383,25 +1559,22 @@ def cmd_graph(args):
                 rec["id"] = f"graph/{domain}/{stem}{wid}--hops3"
                 rec["comment"] = f"three-step ladder over {f.name}@{gsha} (r3)"
                 rec["variants"] = {"domain": hops3, "phrasing": HOP3_PHRASINGS}
-                if _verify_scenario(rec):
-                    write_template(rec, out_root)
+                if _mint_ok(rec, stats, out_root):
                     stats["templates"] += 1
-                else:
-                    stats["preflight_fail"].append(rec["id"])
-            # EACH family (construction improvement #2, 2026-12-02):
-            # multi-valued (s,p) pairs are EXCLUDED from qa/hops (ONE.
-            # law) — but in law graphs the pairs ARE the structure (one
-            # division: many parts; one clause: many obligations). Set
-            # channel = declared EVENT + EMIT per row; expected order is
-            # the fixture's sorted-state iteration (probe-pinned: single
-            # braces, literals compared as their RAW quoted string,
-            # bools lowercase). Decoys can never add set members: golds
-            # compute from `facts`, decoy subjects are disjoint.
+            # EACH family (construction improvement #2, 2026-12-02; v2 face
+            # 2026-12-03): multi-valued (s,p) pairs are EXCLUDED from
+            # qa/hops (ONE. law) — but in law graphs the pairs ARE the
+            # structure (one division: many parts; one clause: many
+            # obligations). v2 set channel = MATCH AS + COLLECT fold — the
+            # EVENT/EACH/EMIT loop died with the grammar ratification; the
+            # fold is repr-sorted (fixture law), and values are the DECODED
+            # natives the returned channel carries (v1 EMIT compared raw
+            # quoted renderings — the channel flip changes what enters the
+            # set). Decoys can never add members: golds compute from
+            # `facts`, decoy subjects are disjoint.
             sp_objs = {}
             for s, p, o, native in facts:
-                oval = (o if native is None else
-                        str(native).lower() if isinstance(native, bool)
-                        else str(native))
+                oval = o if native is None else native
                 sp_objs.setdefault((s, p), set()).add(oval)
             each_entries = []
             for (s, p), objs in sorted(sp_objs.items()):
@@ -1410,30 +1583,25 @@ def cmd_graph(args):
                 each_entries.append({
                     "subj": s, "pred": p,
                     "slabel": label(s), "plabel": label(p),
-                    "emitted": [{"event": "my:found", "args": [v]}
-                                for _s, _p, v in
-                                sorted(((s, p, o) for o in objs), key=repr)]})
+                    "set": sorted(objs, key=repr)})
             if each_entries:
                 rec = make_template(
                     "nl-to-ir", f"graph.{domain}.{stem}{wid}--each", "EACH",
-                    [{"role": "assistant", "content": ctx_each},
+                    [{"role": "assistant", "content": ctx},
                      {"role": "user", "content": "{phrasing}"},
                      {"role": "assistant", "content":
-                         "EVENT my:found.\nEACH my:?v IN MATCH WORLD "
-                         "{ {domain.subj} {domain.pred} my:?v . } DO "
-                         "{ EMIT my:found(my:?v). }"}],
-                    {"valid": True, "emitted": "{domain.emitted}"})
+                         f"{IN} {{ {{domain.subj}} {{domain.pred}} {V}:?v ."
+                         f" }} AS {V}:?v.\nCOLLECT {V}:?v AS {V}:?set.\n"
+                         f"RETURN {V}:?set."}],
+                    {"valid": True, "returned": "{domain.set}"})
                 rec["id"] = f"graph/{domain}/{stem}{wid}--each"
                 rec["comment"] = (f"multi-valued sets over {f.name}@{gsha}: "
                                   "the pairs the ONE. families must skip "
                                   "(FRAMEWORK EACH)")
                 rec["variants"] = {"domain": each_entries,
                                    "phrasing": EACH_PHRASINGS}
-                if _verify_scenario(rec):
-                    write_template(rec, out_root)
+                if _mint_ok(rec, stats, out_root):
                     stats["templates"] += 1
-                else:
-                    stats["preflight_fail"].append(rec["id"])
             # CFKG (REGIMES R2): counterfactual edits — rewrite ONE fact, the
             # right answer is what the EDITED graph says, never what memory
             # says. Trains graph-reading over parametric priors — the skill
@@ -1441,12 +1609,13 @@ def cmd_graph(args):
             # construction facts CHANGE). Alt values preserve the literal type
             # so the fixture's typed assert comparison holds.
             qnames = sorted({o for _s, _p, o, native in facts if native is None})
-            # cf alt-IRIs live in the ENTITY namespace (kb:), not merely
-            # "the first prefix" — real graphs lead with Entities: vocab
-            first_pfx = "kb"
+            # cf alt-IRIs live in the ENTITY namespace (profile's choice —
+            # by our convention kb:, not merely "the first prefix": real
+            # graphs lead with Entities:, a predicate vocabulary)
+            first_pfx = nsp["entity"]
             _pnames = [_m.group(1) for _l in prefix_lines
                        if (_m := re.match(r"PREFIX (\S+):", _l))]
-            if "kb" not in _pnames and _pnames:
+            if nsp["entity"] not in _pnames and _pnames:
                 first_pfx = _pnames[0]
             cf_entries = []
             for i, (s, p, o_ir, native) in enumerate(facts[:args.max_facts]):
@@ -1468,7 +1637,8 @@ def cmd_graph(args):
                 edited = _replace_fact(
                     ctx_facts, (s, p, o_ir, native),
                     (s, p, alt_ir, None if native is None else alt))
-                cf_entries.append({"ctx": ttl_context(prefix_lines, edited),
+                cf_entries.append({"ctx": ttl_context(prefix_lines, edited,
+                                                      nsp),
                                    "subj": s, "pred": p, "obj": alt,
                                    "orig": o_ir, "slabel": label(s),
                                    "plabel": label(p)})
@@ -1478,8 +1648,8 @@ def cmd_graph(args):
                     {"role": "assistant", "content": "{domain.ctx}"},
                     {"role": "user", "content": "{phrasing}"},
                     {"role": "assistant", "content":
-                     "READ WORLD {domain.subj} {domain.pred} my:?v . ONE.\n"
-                     "RETURN my:?v."},
+                     f"{IN} {{ {{domain.subj}} {{domain.pred}} {V}:?v ."
+                     f" }} AS {V}:?v.\nRETURN {V}:?v."},
                 ], {"valid": True, "returned": "{domain.obj}",
                     "world_add": [], "world_delete": [],
                     "memory_add": [], "memory_delete": [], "emitted": []})
@@ -1488,13 +1658,10 @@ def cmd_graph(args):
                                   f"{gsha} (REGIMES R2): answer follows the "
                                   f"EDITED graph, never memory")
                 rec["variants"] = {"domain": cf_entries, "phrasing": QA_PHRASINGS}
-                if _verify_scenario(rec):
-                    write_template(rec, out_root)
+                if _mint_ok(rec, stats, out_root):
                     stats["templates"] += 1
                     stats["counterfactuals"] = stats.get("counterfactuals", 0) \
                         + len(cf_entries)
-                else:
-                    stats["preflight_fail"].append(rec["id"])
             # DPO pairs (construction improvement #5): the counterfactual
             # edits are ALSO preference fuel. CHOSEN reads the edited
             # graph; REJECTED pins the pre-edit value as a ground object
@@ -1511,19 +1678,23 @@ def cmd_graph(args):
                         head_msgs = [
                             {"role": "assistant", "content": e["ctx"]},
                             {"role": "user", "content": q}]
+                        # chosen IS the cfkg gold with this entry's values —
+                        # the template gate above already reader-verified
+                        # the shape; rejected keeps it valid IR whose
+                        # pattern simply has no rows in the edited graph.
                         df.write(json.dumps({
                             "id": f"dpo/{domain}/{stem}{wid}--cf{j}",
                             "messages": head_msgs + [{
                                 "role": "assistant",
-                                "content": "READ WORLD {s} {p} my:?v . "
-                                           "ONE.\nRETURN my:?v.".format(
-                                               s=e["subj"], p=e["pred"])}],
+                                "content": (f"{IN} {{ {e['subj']} "
+                                            f"{e['pred']} {V}:?v . }}"
+                                            f" AS {V}:?v.\n"
+                                            f"RETURN {V}:?v.")}],
                             "rejected": {"messages": head_msgs + [{
                                 "role": "assistant", "content":
-                                    "READ WORLD {s} {p} {o} . ONE.\n"
-                                    "RETURN my:?v.".format(
-                                        s=e["subj"], p=e["pred"],
-                                        o=e["orig"])}]}},
+                                    (f"{IN} {{ {e['subj']} {e['pred']} "
+                                     f"{e['orig']} . }} AS {V}:?v.\n"
+                                     f"RETURN {V}:?v.")}]}},
                             ensure_ascii=False) + "\n")
             # abstain: remove each fact, the lookup must stop being derivable
             ab_entries = []
@@ -1531,7 +1702,8 @@ def cmd_graph(args):
                 if not scalar(s, p):
                     continue        # multi-valued: removal leaves rows, not a gap
                 reduced = ttl_context(
-                    prefix_lines, _drop_fact(ctx_facts, (s, p, o, native)))
+                    prefix_lines,
+                    _drop_fact(ctx_facts, (s, p, o, native)), nsp)
                 ab_entries.append({"ctx": reduced, "subj": s, "pred": p,
                                    "obj": o if native is None else native,
                                    "slabel": label(s), "plabel": label(p)})
@@ -1543,8 +1715,9 @@ def cmd_graph(args):
                      "What is the {domain.plabel} of the {domain.slabel}?"},
                     {"role": "assistant", "content": "{domain.gvar}"},
                 ], {"not_derivable": True,
-                    "program": ("READ WORLD {domain.subj} {domain.pred} my:?v "
-                                ". ONE.\nRETURN my:?v.")})
+                    "program": (f"{IN} {{ {{domain.subj}} {{domain.pred}}"
+                                f" {V}:?v . }} AS {V}:?v.\n"
+                                f"RETURN {V}:?v.")})
                 ab["id"] = f"graph/{domain}/{stem}{wid}--abstain"
                 ab["comment"] = f"abstention over {f.name}@{gsha} (FRAMEWORK P12)"
                 # r4 gold-diversity (D3): every entry carries its OWN full
@@ -1559,11 +1732,9 @@ def cmd_graph(args):
                             f"({e['subj']} {e['pred']} is what the "
                             "question needs)"))
                     for j, e in enumerate(ab_entries)]}
-                if preflight(ab) == []:
-                    write_template(ab, out_root)
+                if _mint_ok(ab, stats, out_root,
+                            verify=lambda r: preflight(r) == []):
                     stats["templates"] += 1
-                else:
-                    stats["preflight_fail"].append(ab["id"])
     print(json.dumps(stats, indent=1, ensure_ascii=False))
     return 0
 
@@ -1594,20 +1765,24 @@ def jaccard(a, b):
 def cmd_fuse(args):
     """P13 blended-doc queries (construction improvement #6): a clause
     code (P1.2, 8.1.2, E4D7) carried by >=2 graphs fuses them into ONE
-    answerable ctx — aliased prefixes (k1/k2/…), a sameAs STAR, one
-    kbv:sourceDoc string per member — and the cross-document families
-    generate from it: which-docs (SET channel over the whole cluster),
-    hop-through (2-member clusters; name the OTHER doc), and per-member
-    abstention after cutting one join edge (the blend is only honest if
-    the model can also say the link is not there). A sameAs edge is an
-    identity CLAIM, so _fuse_codes joins on exact code equality only.
-    G7-safe BY CONSTRUCTION: point it at one split's graph dir and the
-    fusion never sees the other split."""
+    answerable ctx — aliased prefixes, a sameAs STAR, one <vocab>:sourceDoc
+    string per member — and the cross-document families generate from it:
+    which-docs (COLLECT fold over the whole cluster), hop-through
+    (2-member clusters; name the OTHER doc), and per-member abstention
+    after cutting one join edge (the blend is only honest if the model
+    can also say the link is not there). A sameAs edge is an identity
+    CLAIM, so _fuse_codes joins on exact code equality only, and a cluster
+    whose members disagree on a prefix IRI is REFUSED, never silently
+    merged. G7-safe BY CONSTRUCTION: point it at one split's graph dir
+    and the fusion never sees the other split."""
     src = resolve_graphs(args.ttl)
     files = [src] if src.is_file() else sorted(src.rglob("*.ttl"))
     out_root = Path(args.out) if args.out else DERIVED_ROOT
+    nsp = load_ns(args, args.domain)
+    IN, V, VO = _ns_tokens(nsp)
+    docp = f"{VO}:sourceDoc"
     stats = {"files": 0, "graphs": 0, "clusters": 0, "templates": 0,
-             "preflight_fail": []}
+             "preflight_fail": [], "refused": [], "ns": nsp}
     graphs = {}
     for f in files:
         stats["files"] += 1
@@ -1615,79 +1790,78 @@ def cmd_fuse(args):
         if facts:
             graphs[slug(f.stem)] = (plines, facts)
             stats["graphs"] += 1
+    code_re = re.compile(args.code_re) if getattr(args, "code_re", "") \
+        else _CODE_RE
     by_code = {}
     for name, (plines, facts) in sorted(graphs.items()):
-        for s, code, _lbl in _fuse_codes(facts):
+        for s, code, _lbl in _fuse_codes(facts, code_re):
             by_code.setdefault(code, {}).setdefault(name, s)
     clusters = [(c, list(d.items())[:4]) for c, d in sorted(by_code.items())
                 if len(d) >= 2][:args.clusters]
     stats["clusters"] = len(clusters)
     rng = random.Random(f"fuse:{args.seed}")
     for code, members in clusters:
-        plines, cfacts, _labels, subs = _fuse_cluster(code, members, graphs)
+        try:
+            plines, cfacts, _labels, subs = _fuse_cluster(
+                code, members, graphs, nsp, args.fuse_lines)
+        except ValueError as exc:        # prefix-IRI conflict: refuse loudly
+            stats["refused"].append(f"fuse-{slug(code)}: {exc}")
+            continue
         ctx_f = _shuffled(cfacts, rng)
-        ctx = _each_ctx(plines, ctx_f)
+        ctx = ttl_context(plines, ctx_f, nsp)
         names = [n for n, _s in members]
         sid = f"graph.{args.domain}.fuse-{slug(code)}"
         gid = f"graph/{args.domain}/fuse-{slug(code)}"
-        # xdocs: the blended SET question — every document stating {code}
-        doc_rows = sorted({(sub, "kbv:sourceDoc", n)
-                           for sub, n in zip(subs, names)}, key=repr)
+        # xdocs: the blended SET question — every document stating {code},
+        # COLLECT folds the distinct sourceDoc values in the fixture's
+        # repr-sorted order so the gold and the fold agree deterministically
         rec = make_template(
             "nl-to-ir", f"{sid}--xdocs", "XDOCS", [
                 {"role": "assistant", "content": ctx},
                 {"role": "user", "content": "{phrasing}"},
                 {"role": "assistant", "content":
-                    "EVENT my:found.\nEACH my:?d IN MATCH WORLD "
-                    "{ my:?e kbv:sourceDoc my:?d . } DO "
-                    "{ EMIT my:found(my:?d). }"}],
-            {"valid": True,
-             "emitted": [{"event": "my:found", "args": [n]}
-                         for _s, _p, n in doc_rows]})
+                    f"{IN} {{ {V}:?e {docp} {V}:?d . }} AS {V}:?d.\n"
+                    f"COLLECT {V}:?d AS {V}:?docs.\nRETURN {V}:?docs."}],
+            {"valid": True, "returned": sorted(set(names), key=repr)})
         rec["id"] = f"{gid}--xdocs"
         rec["comment"] = (f"blended-doc set over clause {code}: "
                           f"{len(members)} sources joined by sameAs")
         rec["variants"] = {"domain": [{"code": code}],
                            "phrasing": XDOC_PHRASINGS}
-        if _verify_scenario(rec):
-            write_template(rec, out_root)
+        if _mint_ok(rec, stats, out_root):
             stats["templates"] += 1
-        else:
-            stats["preflight_fail"].append(rec["id"])
         # xhop: cross the JOIN then read the answer — 2-member clusters
+        # (hub == first member, so exactly one sameAs edge: the multi-term
+        # RETURN carries the pair [other-subject, other-doc])
         if len(members) == 2:
             rec = make_template(
                 "nl-to-ir", f"{sid}--xhop", "XHOP", [
                     {"role": "assistant", "content": ctx},
                     {"role": "user", "content": "{phrasing}"},
                     {"role": "assistant", "content":
-                        f"READ WORLD {subs[0]} kbv:sameAs my:?m . ONE.\n"
-                        "READ WORLD my:?m kbv:sourceDoc my:?o . ONE.\n"
-                        "BIND my:?pair = [my:?m, my:?o].\n"
-                        "RETURN my:?pair."}],
+                        f"{IN} {{ {subs[0]} {VO}:sameAs {V}:?m ."
+                        f" {V}:?m {docp} {V}:?o . }} AS {V}:?m, {V}:?o.\n"
+                        f"RETURN {V}:?m, {V}:?o."}],
                 {"valid": True, "returned": [subs[1], names[1]]})
             rec["id"] = f"{gid}--xhop"
             rec["comment"] = (f"blend hop through the {code} join: link -> "
                               "source doc (never in one document's view)")
             rec["variants"] = {"domain": [{"code": code}],
                                "phrasing": XHOP_PHRASINGS}
-            if _verify_scenario(rec):
-                write_template(rec, out_root)
+            if _mint_ok(rec, stats, out_root):
                 stats["templates"] += 1
-            else:
-                stats["preflight_fail"].append(rec["id"])
         # xabst: cut one join edge per member — the blend must abstain
         ab_e = []
         for k, (sub, n) in enumerate(list(zip(subs, names))[:2]):
-            reduced = _each_ctx(plines, _drop_fact(
-                ctx_f, (sub, "kbv:sourceDoc", f'"{n}"', n)))
+            reduced = ttl_context(plines, _drop_fact(
+                ctx_f, (sub, docp, f'"{n}"', n)), nsp)
             ab_e.append({"ctx": reduced, "subj": sub,
-                         "pred": "kbv:sourceDoc",
+                         "pred": docp,
                          "slabel": f"clause {code} [{label(sub)}]",
                          "plabel": "source document",
                          "gvar": pick_variant(k, ABSTAIN_GOLDS).format(
                              gap=f"no source-document fact for {sub} "
-                                 "(kbv:sourceDoc is what the question "
+                                 f"({docp} is what the question "
                                  "needs) in this view")})
         if ab_e:
             ab = make_template(
@@ -1697,8 +1871,9 @@ def cmd_fuse(args):
                      "What is the {domain.plabel} of the {domain.slabel}?"},
                     {"role": "assistant", "content": "{domain.gvar}"}],
                 {"not_derivable": True,
-                 "program": ("READ WORLD {domain.subj} {domain.pred} "
-                             "my:?v . ONE.\nRETURN my:?v.")})
+                 "program": (f"{IN} {{ {{domain.subj}} {{domain.pred}}"
+                             f" {V}:?v . }} AS {V}:?v.\n"
+                             f"RETURN {V}:?v.")})
             ab["id"] = f"{gid}--xabst"
             ab["comment"] = (f"blended-corpus abstention: {code} join with "
                              "one member's doc-edge cut (FRAMEWORK P12)")
@@ -1706,11 +1881,9 @@ def cmd_fuse(args):
             # abstain gate is preflight() — the derived-aware twin that
             # knows not_derivable; check_record would parse the refusal
             # prose as IR and rightly choke on its punctuation.
-            if preflight(ab) == []:
-                write_template(ab, out_root)
+            if _mint_ok(ab, stats, out_root,
+                        verify=lambda r: preflight(r) == []):
                 stats["templates"] += 1
-            else:
-                stats["preflight_fail"].append(ab["id"])
     print(json.dumps(stats, indent=1))
     return 0
 
@@ -2734,6 +2907,7 @@ def cmd_conflict(args):
     different objects across two sources -> CONFLICT rows naming both
     values and citing the files. Trains refuse-to-pick-silently — the
     retrieval-serving failure mode where two sources disagree."""
+    nsp = load_ns(args, getattr(args, "domain", "") or "")
     base = Path(args.ttl).read_text()
     alt = Path(args.other).read_text()
     bp, bf, _bs, _br = parse_ttl(base)
@@ -2752,9 +2926,11 @@ def cmd_conflict(args):
                     "src1": Path(args.ttl).name,
                     "src2": Path(args.other).name,
                     "ctx": ttl_context(bp, merged + [(s, p, o, None),
-                                                     (s, p, o2, None)])})
+                                                     (s, p, o2, None)],
+                                       nsp)})
     root = Path(args.out) if args.out else DERIVED_ROOT
     written = False
+    gate_fail = []
     if entries:
         rec = make_template("conflict", "conflict.sources", "CONFLICT", [
             {"role": "assistant", "content": "{domain.ctx}"},
@@ -2775,10 +2951,18 @@ def cmd_conflict(args):
             _d, rep = validate(messages[0]["content"])
             if rep is None or not rep["valid"] or rep["warnings"]:
                 ok = False
+        # reader gate on the ctx bytes (the gold is prose; the ctx is the
+        # IR this lane mints) — one sample proves the shape
+        if ok:
+            gs = {}
+            if not _iq_gate(entries[0]["ctx"], "", "conflict/sources", gs):
+                ok = False
+                gate_fail = gs.get("gate_fail", [])
         if ok:
             write_template(rec, root)
             written = True
-    print(json.dumps({"conflicts": len(entries), "written": written},
+    print(json.dumps({"conflicts": len(entries), "written": written,
+                      **({"gate_fail": gate_fail} if gate_fail else {})},
                      indent=1))
     return 0
 
@@ -3265,6 +3449,11 @@ def main(argv=None):
                    help="multi-valued (s,p) pairs templated per window")
     g.add_argument("--dpo-out", default="",
                    help="append counterfactual preference pairs here")
+    g.add_argument("--ns", default="",
+                   help="namespace profile: JSON file or inline k=v,k=v "
+                        "(keys: graph,var,vocab,vocab_iri,entity); "
+                        "ledger/<domain>/NS.json is the client authority, "
+                        "this flag overrides it")
     g.add_argument("--out")
     g.set_defaults(func=cmd_graph)
     fu = sub.add_parser("fuse", help="P13: blend graphs on shared clause "
@@ -3275,6 +3464,15 @@ def main(argv=None):
     fu.add_argument("--out")
     fu.add_argument("--clusters", type=int, default=24)
     fu.add_argument("--seed", default="7")
+    fu.add_argument("--ns", default="",
+                    help="namespace profile (see 'graph --ns')")
+    fu.add_argument("--code-re", default="",
+                    help="join-key regex over labels (one capture group; "
+                         "default ISO/NCC clause shapes — the code "
+                         "convention is a DOMAIN assumption, not a law)")
+    fu.add_argument("--fuse-lines", type=int, default=26,
+                    help="fact cap per member in a fused ctx (sequence "
+                         "budget)")
     fu.set_defaults(func=cmd_fuse)
     be = sub.add_parser("bench", help="Layer E: execution-graded bench "
                         "config from an eval dataset dir (ctx+gold per row)")

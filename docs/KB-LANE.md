@@ -383,7 +383,34 @@ sem→iq lands; `src/ir-compile.py` + `ir-check-scenarios.py` carry it):**
 (ctx + gold) BEFORE it enters the corpus — synth refuses templates the
 reader refuses, same fail-loud discipline as the bench gold audit.
 `IQ_BIN` env overrides the binary path; a missing binary SKIPS the
-gate with a loud stderr line, never silently.
+gate with a loud stderr line, never silently. Gate and gold failures
+are recorded SEPARATELY (`preflight_fail` = fixture/gold break,
+`gate_fail` = grammar/reader break): a stage that cannot distinguish
+them cannot fix either.
+
+**Namespace profile law (2026-12-03):** every IRI the lane WRITES is
+client config, never a literal in the templates — the closed-world root
+(`graph`), the variable namespace (`var`), the synthetic provenance
+vocab (`vocab` + its `vocab_iri`), and the preferred entity prefix
+(`entity`) resolve in one place: `NS_DEFAULTS` < `ledger/<domain>/NS.json`
+< `--ns` (inline `k=v,k=v` or a JSON path), and the resolved profile is
+pinned into the run receipt (`stats["ns"]`). `my:?v`-style VARIABLES
+need no `@PREFIX` declaration (probed rc=0) — the v1 EMIT-IRI machinery
+(MY_PREFIX/_each_ctx) is retired with COLLECT. Related fuse laws: alias
+bases avoid every member-declared prefix (a client's `k1:` is never
+stolen); two members mapping one prefix NAME to different IRIs REFUSE
+the cluster (`stats["refused"]`) rather than silently last-write-merge;
+the join-key shape is `--code-re` (ISO/NCC numbering is our domain's
+convention, not a law); `--fuse-lines` exposes the sequence-budget cap.
+Zero-row signals differ by face — `preflight`'s not-derivable probe
+accepts BOTH v1's "0 rows" and v2's "MATCH bound nothing".
+
+Display-artifact caution (near-miss, 2026-12-03): this harness renders
+`/1999/02/22` as `1999-02-22` in some text views — a "malformed RDF
+namespace" was almost "fixed" because read/grep output lied while
+`hexdump`/ord() showed the bytes were already canonical. Character-
+identity claims need byte-level verification before action, same law as
+every other claim.
 
 Why this helps the model, not just the spec: the v2 word-set is
 `MATCH/RETURN/COLLECT/LEARN` — v1's `EACH/DO/EVENT/BIND[=]` (the
