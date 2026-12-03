@@ -419,3 +419,53 @@ def test_gate_pod_stop_prefix_only(tmp_path, monkeypatch):
     assert asyncio.run(hit("/mcp", "Bearer junk")) == 401
     assert asyncio.run(hit("/podstop-ish", "")) == 401   # NOT the prefix
     assert asyncio.run(hit("/healthz")) == 200
+
+
+# ------------------------------------------------- finalize fast-fail
+def test_watch_fails_fast_on_agent_finalize_error(tmp_path, monkeypatch):
+    """d74603 (2026-12-04): the bench agent finished its work, then the
+    artifact upload died (EDQUOT) and it self-declared finalize_error in
+    status.json — a file no watcher read. Two hours of corpse-court later,
+    the law: a tick after the agent says it cannot finish, _watch raises.
+    (Manifest precedence: a manifest that arrives anyway still harvests —
+    the check sits AFTER it.)"""
+    led = _led(tmp_path, monkeypatch)
+    rid = led.create("train", {"domain": "queer"}, provider="runpod")
+
+    def fake_get(key):
+        if key.endswith("status.json"):
+            return json.dumps({"state": "running",
+                               "finalize_error":
+                               "[Errno 122] Disk quota exceeded"}).encode()
+        return None
+
+    t0 = time.time()
+    with pytest.raises(dispatch.ProviderError, match="finalize failed"):
+        dispatch._watch(rid, fake_get, {"run_id": rid, "lane": "volume"},
+                        led, poll=1, started=t0, max_runtime=3600)
+    assert time.time() - t0 < 10          # a tick, not the cap
+
+
+def test_watch_malformed_status_is_not_evidence(tmp_path, monkeypatch):
+    """A truncated status.json mid-write is NOT a death declaration:
+    json failure falls through to normal waiting (next tick re-reads).
+    Here: status garbage + manifest present -> harvest wins regardless."""
+    led = _led(tmp_path, monkeypatch)
+    rid = led.create("train", {"domain": "queer"}, provider="runpod")
+    tar = b"fake-tar"
+    manifest = {"status": "succeeded", "artifacts": {},
+                "artifacts_tar_sha256": hashlib.sha256(tar).hexdigest()}
+
+    def fake_get(key):
+        if key.endswith("status.json"):
+            return b'{"state": "runn'          # torn write
+        if key.endswith("manifest.json"):
+            return json.dumps(manifest).encode()
+        if key.endswith("artifacts.tar.gz"):
+            return tar
+        return None
+
+    out = dispatch._watch(rid, fake_get,
+                          {"run_id": rid, "lane": "volume"}, led, poll=1,
+                          started=time.time(), max_runtime=60)
+    assert out["status"] == "succeeded"

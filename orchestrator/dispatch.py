@@ -175,6 +175,7 @@ def _watch(run_id: str, get_run, result: dict, led: Ledger, poll: int,
     heartbeat -> progress.jsonl history + events; failures are emitted by
     the CALLER's except (single choke point — no double events)."""
     lane_state: dict = {}
+    stat_state: dict = {}
     memo: dict = {}
     gone = 0               # consecutive DEFINITE-absence cycles (f831b7)
     deadline = started + max_runtime
@@ -212,6 +213,26 @@ def _watch(run_id: str, get_run, result: dict, led: Ledger, poll: int,
                          status=result.get("status") or "succeeded",
                          led=led)
             return result
+        # AGENT SELF-DECLARED DEATH (d74603 lesson, 2026-12-04): the
+        # runner writes finalize_error into its lane status.json when the
+        # post/finalize (artifact upload) fails — no manifest can EVER
+        # follow. The Ada bench finished the work (step 3/3) then died on
+        # EDQUOT against the pod-local disk, and the watchers courted the
+        # corpse for two hours while the error sat 100 bytes from the
+        # manifest being polled. Fail the run on the tick the agent says
+        # it cannot finish.
+        stat_raw = _tolerant_get(get_run, f"runs/{run_id}/status.json",
+                                 stat_state)
+        if stat_raw:
+            try:
+                fin = json.loads(stat_raw).get("finalize_error")
+            except Exception:                   # malformed: not evidence
+                fin = None
+            if fin:
+                raise ProviderError(
+                    f"agent finalize failed: {str(fin)[:180]} — manifest "
+                    "impossible; lane status/run.log holds the detail, "
+                    "resubmit (possibly on a roomier card)")
         if prov and inst_id:
             try:
                 st = prov.poll(inst_id).status
