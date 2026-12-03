@@ -170,3 +170,35 @@ def test_run_bench_flood_backstop(sb, bench_cfg, monkeypatch):
     monkeypatch.setattr(real, "score", flaky)
     with pytest.raises(RuntimeError, match="ungradeable"):
         sb._run_bench("http://fake", args)
+
+
+# ── family bucket derivation (d8911f forensics, 2026-12-03) ────────────
+
+
+def test_bucket_of_prefers_embedded_field(sb):
+    """v3 bench questions carry bucket verbatim from the corpus row —
+    the scorer reads the field, never parses ids when it exists."""
+    assert sb._bucket_of({"id": "graph/construction/x--qa#1",
+                          "bucket": "graph-qa"}) == "graph-qa"
+
+
+def test_bucket_of_parses_stamped_ids(sb):
+    """Stable ids (…--fam#seq) map to the SAME bucket tags the bundle
+    wrote (hops3/xhop join graph-hops; cfkg is the counterfactual
+    family). The old naive rsplit turned these into per-graph-window
+    buckets — 49 cells where 6 belong (d8911f)."""
+    assert sb._bucket_of({"id": "graph/construction-eval/ab12-w7"
+                          "--abstain#497"}) == "abstain"
+    assert sb._bucket_of({"id": "graph/construction/zz--hops3#12"}) \
+        == "graph-hops"
+    assert sb._bucket_of({"id": "graph/construction/fuse-2-3--xdocs#0"}) \
+        == "graph-xdoc"
+    assert sb._bucket_of({"id": "graph/construction/ab12-w3--cfkg#9"}) \
+        == "counterfactual"
+
+
+def test_bucket_of_legacy_positions_unchanged(sb):
+    """v1-era positional ids keep the rsplit law byte-for-byte: old
+    receipts (41c921 on disk) stay groupable by the same function."""
+    assert sb._bucket_of({"id": "graph-qa-0"}) == "graph-qa"
+    assert sb._bucket_of({"id": "abstain-7"}) == "abstain"

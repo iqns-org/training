@@ -777,3 +777,4 @@ def test_bench_prefers_stamped_ids(synth, tree, tmp_path, monkeypatch):
     assert code == 0 and outj["questions"] == 1 and not outj["dropped"]
     cfg = json.loads((tmp_path / "bench" / "q.json").read_text())
     assert cfg["questions"][0]["id"] == "graph/construction/x--qa#3"
+    assert cfg["questions"][0]["bucket"] == "graph-qa"

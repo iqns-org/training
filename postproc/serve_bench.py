@@ -145,6 +145,30 @@ def _flood_counts(out: dict) -> int:
                if r["verdict"] not in ("PASS", "FAIL") and "error" not in r)
 
 
+# stamped family suffix -> bundle bucket tag (mirrors cmd_bundle's
+# tagging law so receipt buckets and slice buckets speak one language)
+_TAG = {"qa": "graph-qa", "hops": "graph-hops", "hops3": "graph-hops",
+        "xhop": "graph-hops", "cfkg": "counterfactual",
+        "each": "graph-each", "xdocs": "graph-xdoc",
+        "abstain": "abstain"}
+
+
+def _bucket_of(q: dict) -> str:
+    """Family tag for a question: the embedded field wins (v3 bench
+    configs carry it), then the stamped-id suffix --fam#seq, then the
+    legacy 'tag-N' positional rsplit. The old rsplit alone truncated
+    stable ids to the graph-window prefix and turned 6 families into
+    49 buckets (d8911f forensics 2026-12-03) — overall counts survived,
+    per-family claims did not."""
+    b = q.get("bucket")
+    if b:
+        return str(b)
+    fam = str(q["id"]).rsplit("--", 1)
+    if len(fam) == 2 and fam[1].split("#")[0] in _TAG:
+        return _TAG[fam[1].split("#")[0]]
+    return str(q["id"]).rsplit("-", 1)[0]
+
+
 def _run_bench(api_base: str, args) -> dict:
     """Exec-tier A/B: the shipped bench (227 construction questions,
     ctx + gold IR per row) runs against BOTH served names on the one
@@ -168,7 +192,7 @@ def _run_bench(api_base: str, args) -> dict:
     for name, label in ((args.served, "base"), (args.adapter_name, "adapter")):
         per, rows = {}, []
         for q in cfg["questions"]:
-            bucket = q["id"].rsplit("-", 1)[0]
+            bucket = _bucket_of(q)
             cell = per.setdefault(bucket, {"pass": 0, "fail": 0,
                                            "other": 0, "n": 0})
             cell["n"] += 1

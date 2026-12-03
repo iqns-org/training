@@ -1930,6 +1930,7 @@ def cmd_bench(args):
             # underlying questions. Unstamped (v1/legacy) rows keep the
             # positional identity they always had.
             q = {"id": str(r.get("id") or f"{tag}-{kept}"),
+                 "bucket": tag,
                  "prompt": ask, "ctx": ctx, "max_tokens": 640}
             if tag == "abstain":
                 q["check"] = "regex:NOT DERIVABLE"
