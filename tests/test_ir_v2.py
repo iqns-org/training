@@ -104,7 +104,8 @@ def test_multirow_return_without_fold_keeps_one_law(ir, chk):
 
 def test_v1_face_still_parses_and_runs(ir, chk):
     # the migration is ADDITIVE: legacy ctx/READ/RETURN untouched
-    v1 = ("PREFIX kb: <urn:kb:entity#>.\nPREFIX my: <urn:kb:mine#>.\n"
+    v1 = ("PREFIX kb: <urn:kb:entity#>.\nPREFIX kbv: <urn:kb:vocab#>.\n"
+          "PREFIX my: <urn:kb:mine#>.\n"
           "WORLD { kb:a kbv:p kb:b . }\nMEMORY {}\n"
           "READ WORLD kb:a kbv:p my:?v . ONE.\nRETURN my:?v.\n")
     doc = ir.parse(v1)

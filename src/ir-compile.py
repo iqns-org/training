@@ -518,7 +518,8 @@ class Parser:
             while self.at(","):
                 self.advance()
                 as_vars.append(self.parse_variable())
-        self.expect("DOT")
+        if self.at("DOT"):
+            self.advance()      # grammar: match's DOT is optional
         return self.node("Match", **{
             "scope": scope, "scopes": scopes, "pattern": pattern,
             # "as" stays for v1-era consumers; v2 carries the full list
