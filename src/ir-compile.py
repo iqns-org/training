@@ -23,6 +23,10 @@ KEYWORDS = {
     "SPAWN", "WAIT", "WITH", "TIMEOUT", "BRANCH", "WHEN", "THEN", "ELSE",
     "PARALLEL", "EACH", "IN", "DO", "TRY", "CATCH", "RETURN", "USING",
     "ONE", "OPTIONAL", "MANY", "NOT", "AND", "OR", "TRUE", "FALSE", "WHEN",
+    # IQIR v2 face (2026-12-03 KB-LANE §10): the live words of the
+    # dialect of record. READ/EACH/EVENT stay above for the v1 corpus —
+    # the reader refuses them; the fixture still runs what it always ran.
+    "IQ", "LEARN", "UNLEARN", "COLLECT", "FILTER",
 }
 
 DURATION_UNITS = {"ms", "s", "m", "h", "d"}
@@ -135,6 +139,15 @@ def tokenize(src):
             kind = upper if upper in KEYWORDS else "IDENT"
             emit(kind, word, s_line, s_col, m.end())
             continue
+        if c == "@":
+            # v2 @PREFIX directive (IG-1): lexed AS the PREFIX token so
+            # the existing parse_prefix path carries both faces; any
+            # other @-word is a hard error, never a silent skip
+            m = IDENT_RE.match(src, i + 1)
+            if m and m.group(0).upper() == "PREFIX":
+                emit("PREFIX", "@PREFIX", s_line, s_col, m.end())
+                continue
+            raise IRError(f"unexpected character {c!r}", s_line, s_col)
         two = src[i : i + 2]
         if two in ("!=", "<=", ">=", "^^"):
             emit(two, two, s_line, s_col, i + 2)
@@ -207,6 +220,8 @@ class Parser:
                 body.append(self.parse_type())
             elif kind == "CAPABILITY":
                 body.append(self.parse_capability())
+            elif kind == "IQ":
+                body.append(self.parse_iq_root())
             elif kind in ("WORLD", "MEMORY", "GOAL", "WORKING", "HISTORY") and (
                 self.tokens[self.pos + 1].kind == "{"
             ):
@@ -215,12 +230,60 @@ class Parser:
                 body.append(self.parse_statement())
         return self.node("Document", body=body)
 
+    def parse_iq_root(self):
+        """IQ <graph> { items } — the v2 FILE ROOT (KB-LANE §10). Its
+        LEARNed facts are SETUP (GraphDecl matches context_nodes' *Decl
+        contract), never program deltas — the bench channel law stays
+        clean exactly as for v1 WORLD blocks."""
+        self.advance()
+        iri = self.parse_iri()
+        self.expect("{")
+        items = []
+        while not self.at("}"):
+            items.append(self.parse_statement())
+        self.expect("}")
+        if self.at("DOT"):
+            self.advance()
+        return self.node("GraphDecl", iri=iri, items=items)
+
+    def parse_learn(self):
+        self.advance()
+        graph = None
+        if self.at("IRI"):
+            graph = self.parse_iri()
+        self.expect("{")
+        triples = []
+        while not self.at("}"):
+            triples.append(self.parse_triple())
+        self.expect("}")
+        if self.at("DOT"):
+            self.advance()
+        return self.node("Learn", graph=graph, triples=triples)
+
+    def parse_collect(self):
+        """COLLECT ?v AS ?set. — the v2 fold (D355). The keyed form
+        (?k, ?v) is PARKED at the reader (E-FUTURE-001) and refused
+        here too — the fixture never accepts what the runtime rejects."""
+        self.advance()
+        keys = []
+        if self.at("("):
+            raise IRError(
+                "keyed COLLECT is parked (E-FUTURE-001): no fold leg "
+                "shipped; the pair channel is multi-term RETURN",
+                self.tok.line, self.tok.column)
+        keys.append(self.parse_variable())
+        self.expect("AS")
+        target = self.parse_variable()
+        self.expect("DOT")
+        return self.node("Collect", keys=keys, target=target)
+
     def parse_prefix(self):
         self.advance()
         prefix = self.expect_ident().value
         self.expect(":")
         iri = self.parse_iri()
-        self.expect("DOT")
+        if self.at("DOT"):
+            self.advance()   # v1 face carries a trailing dot; v2 does not
         return self.node("PrefixDecl", prefix=prefix, iri=iri)
 
     def parse_plan(self, kind):
@@ -400,6 +463,10 @@ class Parser:
         kind = self.tok.kind
         if kind == "MATCH":
             return self.parse_match()
+        if kind == "COLLECT":
+            return self.parse_collect()
+        if kind == "LEARN":
+            return self.parse_learn()
         if kind == "READ":
             return self.parse_read()
         if kind in ("WRITE", "DELETE"):
@@ -433,14 +500,29 @@ class Parser:
 
     def parse_match(self):
         self.advance()
+        scopes = None
+        if self.at("IN"):
+            # v2 scope_prefix: IN <graph>[, <graph>…] — graph_list
+            # (D431/D433); the xdoc family matches across roots
+            self.advance()
+            scopes = [self.parse_iri()]
+            while self.at(","):
+                self.advance()
+                scopes.append(self.parse_iri())
         scope = self.parse_scope()
         pattern = self.parse_graph_pattern()
-        as_var = None
+        as_vars = []
         if self.at("AS"):
             self.advance()
-            as_var = self.parse_variable()
+            as_vars.append(self.parse_variable())
+            while self.at(","):
+                self.advance()
+                as_vars.append(self.parse_variable())
         self.expect("DOT")
-        return self.node("Match", **{"scope": scope, "pattern": pattern, "as": as_var})
+        return self.node("Match", **{
+            "scope": scope, "scopes": scopes, "pattern": pattern,
+            # "as" stays for v1-era consumers; v2 carries the full list
+            "as": as_vars[0] if as_vars else None, "as_vars": as_vars})
 
     def parse_graph_pattern(self):
         return self.parse_graph_block()
@@ -641,9 +723,15 @@ class Parser:
             value = self.parse_graph_block()
             self.expect("DOT")
             return self.node("Return", value=value)
-        value = self.parse_expression()
+        terms = [self.parse_expression()]
+        while self.at(","):
+            # v2: return = "RETURN" term ("," term)* — the multi-term
+            # form IS the pair channel (the hop-ladder answer needs no
+            # BIND, no tuple literal — the reader has neither)
+            self.advance()
+            terms.append(self.parse_expression())
         self.expect("DOT")
-        return self.node("Return", value=value)
+        return self.node("Return", value=terms if len(terms) > 1 else terms[0])
 
     # ------------------------------------------------------------- conditions
     def parse_condition(self):

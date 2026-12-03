@@ -677,18 +677,74 @@ class SanityValidator:
 
     def _stmt_match(self, stmt, definite, context):
         scope = stmt.get("scope")
-        if scope is not None and scope not in (
+        scopes = stmt.get("scopes")
+        if scopes:
+            # v2 IN <graph_list>: named-graph scope — RDF-blind, the
+            # shape check is all this pass owes (the existence law is
+            # the runtime's)
+            for s in scopes:
+                self._check_iri_syntax(s, "MATCH IN scope")
+        elif scope is not None and scope not in (
                 "WORLD", "MEMORY", "WORKING", "PLAN", "HISTORY"):
             self.err(6, "E6_BAD_SCOPE", f"MATCH with unknown scope {scope!r}",
                      "use WORLD, MEMORY, WORKING, PLAN, or HISTORY", "Match")
         self._bind_pattern_vars(stmt.get("pattern"), definite, "Match pattern")
         for var in self._pattern_vars(stmt.get("pattern")):
             definite.add(_var_key(var))
-        as_var = stmt.get("as")
-        if as_var is not None:
-            # The AS handle reifies the whole match set -> MANY.
-            self._define(as_var, "MANY", "unknown", "Match AS")
-            definite.add(_var_key(as_var))
+        for as_var in stmt.get("as_vars") or (
+                [stmt["as"]] if stmt.get("as") else []):
+            key = _var_key(as_var)
+            if self._lookup(key) is None:
+                # v2 AS is a projection list over pattern vars (they are
+                # already bound — no redefine); a fresh handle reifies
+                # the whole match set as MANY (the v1 law)
+                self._define(as_var, "MANY", "unknown", "Match AS")
+            definite.add(key)
+        return definite
+
+    # -- v2 face (KB-LANE §10): IQ root = named-graph setup, LEARN
+    #    asserts facts, COLLECT folds the last MATCH-AS solution set.
+    def _stmt_graphdecl(self, stmt, definite, context):
+        self._check_iri_syntax(stmt.get("iri"), "IQ graph root")
+        self._check_statements(stmt.get("items", []), set(),
+                               context="IQ root")
+        return definite
+
+    def _stmt_learn(self, stmt, definite, context):
+        graph = stmt.get("graph")
+        if graph is not None:
+            self._check_iri_syntax(graph, "LEARN graph")
+        self.scopes.append({})
+        for triple in stmt.get("triples", []):
+            if not isinstance(triple, dict):
+                continue
+            pred = triple.get("predicate")
+            if isinstance(pred, dict):
+                self._check_iri_syntax(pred, "predicate")
+            for pos in ("subject", "object"):
+                term = triple.get(pos)
+                if isinstance(term, dict) and term.get("type") == "Variable":
+                    self._check_variable_syntax(term)
+                elif isinstance(term, dict):
+                    self._check_term_use(term, definite, "LEARN block")
+        self.scopes.pop()
+        return definite
+
+    def _stmt_collect(self, stmt, definite, context):
+        for k in stmt.get("keys", []):
+            if isinstance(k, dict) and k.get("type") == "Variable":
+                self._check_variable_syntax(k)
+                key = _var_key(k)
+                if self._lookup(key) is None:
+                    self.err(3, "E3_USE_BEFORE_DEF",
+                             f"COLLECT key {name(k)} is never bound",
+                             "bind it first with MATCH / READ / BIND / "
+                             "DERIVE / CALL AS, "
+                             "or a block parameter", "Collect")
+                definite.add(key)
+        target = stmt.get("target")
+        self._define(target, "MANY", "unknown", "Collect AS")
+        definite.add(_var_key(target))
         return definite
 
     def _pattern_vars(self, triples):

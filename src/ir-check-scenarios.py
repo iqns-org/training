@@ -148,6 +148,11 @@ class Fixture:
     """Exact graph sets, no inference; single-row MATCH or explicit EACH."""
     def __init__(self):
         self.state = {k: set() for k in CONTEXTS}
+        # v2 named graphs (KB-LANE §10): IQ roots materialize here, never
+        # in the delta-compared CONTEXTS — roots are SETUP, not effects
+        self.graphs = {}
+        self._solutions = None      # last MATCH-AS row set (COLLECT folds it)
+        self._default_graph = None  # elided MATCH scope (IG-33)
         self.emitted = []
         self.returned = None
 
@@ -166,12 +171,32 @@ class Fixture:
     def triple(self, n, env):
         return tuple(self.value(n[k], env) for k in ("subject", "predicate", "object"))
 
-    def matches(self, pattern, scope, env):
+    def _source(self, scope):
+        if scope in self.state:
+            return self.state[scope]
+        return self.graphs.get(scope, set())
+
+    def _match_scopes(self, n):
+        # v2 explicit IN <graph_list> wins; then the v1 scope keyword;
+        # then elision = first IQ root (IG-33) or WORLD (v1 files have
+        # no roots, so the legacy default is untouched)
+        if n.get("scopes"):
+            return [name(s) for s in n["scopes"]]
+        if n.get("scope"):
+            return [n["scope"]]
+        return [self._default_graph] if self._default_graph else ["WORLD"]
+
+    def matches(self, pattern, scopes, env):
+        if isinstance(scopes, str):
+            scopes = [scopes]
+        facts = []
+        for s in scopes:
+            facts += sorted(self._source(s), key=repr)
         rows = [dict(env)]
         for triple in pattern:
             following = []
             for row in rows:
-                for fact in sorted(self.state[scope], key=repr):
+                for fact in facts:
                     candidate = dict(row)
                     for key, value in zip(("subject", "predicate", "object"), fact):
                         term = triple[key]
@@ -207,10 +232,38 @@ class Fixture:
     def block(self, nodes, env):
         for n in nodes:
             kind = n["type"]
+            if kind == "GraphDecl":
+                # v2 IQ root = SETUP: its LEARNs populate the named
+                # graph before any program node runs (context_nodes
+                # routes it here); it never counts as a delta
+                iri = name(n["iri"])
+                self.graphs.setdefault(iri, set())
+                if self._default_graph is None:
+                    self._default_graph = iri
+                for item in n["items"]:
+                    if item["type"] == "Learn":
+                        target = (name(item["graph"]) if item.get("graph")
+                                  else iri)
+                        self.graphs.setdefault(target, set()).update(
+                            self.triple(t, env) for t in item["triples"])
+                    elif item["type"] == "Context":
+                        self.state[item["kind"].upper()].update(
+                            self.triple(t, env) for t in item["body"])
+                continue
             if kind.endswith("Decl"):
                 continue
             if kind == "Context":
                 self.state[n["kind"].upper()].update(self.triple(t, env) for t in n["body"])
+            elif kind == "Learn":
+                # program-level LEARN asserts facts (an effect, unlike a
+                # root's); elided graph = first root, else WORLD
+                target = ((name(n["graph"]) if n.get("graph")
+                           else self._default_graph) or "WORLD")
+                triples = {self.triple(t, env) for t in n["triples"]}
+                if target in self.state:
+                    self.state[target].update(triples)
+                else:
+                    self.graphs.setdefault(target, set()).update(triples)
             elif kind in ("Write", "Delete"):
                 graph = self.state[n["scope"] or "WORLD"]
                 triples = {self.triple(t, env) for t in n["block"]}
@@ -220,13 +273,40 @@ class Fixture:
                 env[name(n["var"])] = self.value(n["expression"], env)
             elif kind in ("Match", "Read"):
                 pattern = n["pattern"] if kind == "Match" else [n["triple"]]
-                rows = self.matches(pattern, n["scope"] or "WORLD", env)
-                # Multiple rows must be consumed explicitly with EACH; do
-                # not silently flatten a result set into a scalar answer.
-                assert len(rows) == 1, f"fixture needs explicit cardinality handling: {len(rows)} rows"
-                env.update(rows[0])
-                if n.get("as"):
-                    raise ValueError("fixture evaluator requires an explicit result-set contract for AS")
+                rows = self.matches(pattern, self._match_scopes(n), env)
+                as_vars = n.get("as_vars") or (
+                    [n["as"]] if n.get("as") else [])
+                if as_vars:
+                    # v2 result-set contract: AS declares the fold
+                    # source for COLLECT; the single-row case also
+                    # binds the vars straight into env (so a bare
+                    # RETURN ?v answers a lookup directly)
+                    self._solutions = rows
+                    assert rows, "MATCH bound nothing"
+                    if len(rows) == 1:
+                        env.update(rows[0])
+                else:
+                    # Multiple rows must be consumed explicitly with
+                    # EACH/COLLECT; do not silently flatten a result set
+                    # into a scalar answer.
+                    assert len(rows) == 1, f"fixture needs explicit cardinality handling: {len(rows)} rows"
+                    env.update(rows[0])
+            elif kind == "Collect":
+                if self._solutions is None:
+                    raise ValueError("COLLECT with no preceding MATCH AS "
+                                     "solution set")
+                keys = [name(k) for k in n["keys"]]
+                vals = []
+                for row in self._solutions:
+                    for k in keys:
+                        if k not in row:
+                            raise ValueError(
+                                f"COLLECT key {k} unbound in a solution row")
+                    vals.append(row[keys[0]] if len(keys) == 1
+                                else [row[k] for k in keys])
+                # determinism law: fold order is repr-sorted, so gold
+                # and answer produce byte-equal channel values
+                env[name(n["target"])] = sorted(vals, key=repr)
             elif kind == "Each":
                 match = n["match"]
                 rows = self.matches(match["pattern"], match["scope"] or "WORLD", env)
@@ -243,7 +323,15 @@ class Fixture:
             elif kind == "Emit":
                 self.emitted.append({"event": name(n["event"]), "args": [self.value(a, env) for a in n.get("args", [])]})
             elif kind == "Return":
-                raise Returned(self.value(n["value"], env))
+                v = n["value"]
+                if isinstance(v, list) and v and all(
+                        isinstance(x, dict)
+                        and x.get("type") in ("Variable", "Iri", "Literal",
+                                              "BlankNode") for x in v):
+                    # v2 multi-term RETURN: one ordered value per term —
+                    # the hop-ladder pair channel, no BIND/tuple needed
+                    raise Returned([self.value(x, env) for x in v])
+                raise Returned(self.value(v, env))
             else:
                 raise ValueError(f"unsupported execution assertion for {kind}; supply a deterministic runtime fixture")
 

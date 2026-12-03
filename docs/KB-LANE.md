@@ -354,6 +354,12 @@ IQ <urn:kb:DOC> {                     # FILE ROOT LAW: root first; the
 | cross-doc (xdoc) | one `IQ` root per doc; `MATCH IN <g1>, <g2> { … }` (scope is a graph_list) → `COLLECT … AS …` → `RETURN` |
 
 **Probed refusals (do NOT re-litigate, do not template against):**
+- FLAT `MATCH {…}` with elided scope (item OUTSIDE any IQ block) →
+  refused at the reader (E-SCOPE class: "flat elision → validator
+  refusal", grammar note on scope_prefix). Elision is legal only for
+  items INSIDE a root. The synth templates therefore always emit the
+  explicit `MATCH IN <doc>` form; the fixture's elided-scope support
+  (first root) exists for checkers/tests, never for corpus bytes.
 - `BIND [a, b] AS p` → `E-SYNTAX-EXPR` — list literals are not
   expression primaries; the pair channel is multi-term `RETURN` (v2
   grammar: `return = "RETURN" term ("," term)*`), which parses rc=0.
