@@ -417,3 +417,45 @@ Why this helps the model, not just the spec: the v2 word-set is
 constructs 276 hops rows and 1,095 each rows failed to teach) no
 longer exist; the pair-return that failed at 0/40 is now just
 `RETURN ?m, ?o.` — the same word the model already uses for lookups.
+
+## 11. Row stamps & family floors (F2, v3 2026-12-03)
+
+The v2 yardstick proved the zeros in each/hops/xdoc were NOT grammar
+failures alone: the uniform hash-rank slice (sub22000 of a 27:1 qa pool)
+fed the model 19 xdoc rows — below any learnable dose. Slice membership
+was laundering pool starvation into every generation. Two contracts
+close it, both training b038d77:
+
+- **Stamping**: `synth bundle` writes every row as
+  `{id: "<template-id>#<seq>", bucket: "<family-tag>", messages: …}`.
+  `prepare-domain` passes raw lines (verified on disk), so family +
+  identity survive merge. Stems derive from the TEMPLATE, never output
+  position — a resampled slice or re-cut yardstick keeps pairing.
+  `cmd_bench` rides the stamped id as the question id (legacy positional
+  ids only for unstamped corpora): McNemar now pairs the SAME underlying
+  question across receipts, and a `--per/--seed` re-cut cannot silently
+  compare different rows.
+- **Floors**: `dispatch._stratified_subset` guarantees each bucket
+  `min(12%, its whole pool)` of the slice (pool-capped: xdoc's 72 rows
+  arrive ENTIRE), the remainder fills proportional-to-pool
+  (largest-remainder, ties by name). Determinism law unchanged:
+  membership is a function of row BYTES, never position. Untagged
+  corpora (cognition era) take the legacy uniform branch BYTE-IDENTICAL
+  — old dataset shas still reproduce.
+
+Measured on v3's pool (78,408 train-split rows): qa 6,986 / cf 7,076 /
+abstain 3,855 / each 2,826 / hops 1,020 / xdoc 69 / site-chat 168 at
+sub22000 — v2 gave xdoc 19, hops ~275. Starvation is now VISIBLE as a
+ceiling: 69 rows is everything the eval-split fuse can mint, so the
+remaining xdoc gap is a BREADTH problem (more cross-referenced docs),
+not a slice problem — do not chase it by re-slicing.
+
+Bench gate note (same law as §10's display caution, one instance
+earlier): the yardstick's exec questions carry `check:"exec"` + a
+separate `gold` field — concatenating ctx+check produces pure garbage
+and looks exactly like a corpus failure. Read the schema before
+gate-probing anyone's bytes. Verified clean: all 187 exec ctx+gold pairs
+pass `iq inspect` rc=0 (receipt
+`corpora/provenance/construction/2026-12-03/bench-v3-reader-gate.json`,
+iq `22d51658…`); 40 abstain checks are prose text-contracts by design —
+their gold is a refusal, not a program, nothing for the reader to gate.
