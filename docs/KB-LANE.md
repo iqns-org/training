@@ -445,10 +445,22 @@ close it, both training b038d77:
 
 Measured on v3's pool (78,408 train-split rows): qa 6,986 / cf 7,076 /
 abstain 3,855 / each 2,826 / hops 1,020 / xdoc 69 / site-chat 168 at
-sub22000 — v2 gave xdoc 19, hops ~275. Starvation is now VISIBLE as a
-ceiling: 69 rows is everything the eval-split fuse can mint, so the
-remaining xdoc gap is a BREADTH problem (more cross-referenced docs),
-not a slice problem — do not chase it by re-slicing.
+sub22000 — v2 gave xdoc 19, hops ~275.
+
+Ceiling-vs-cap audit (2026-12-03, same day as the first slice — the
+"pool is the ceiling" claim needed bytes before it became a law): the
+TRAIN pool joins on **118** clause codes present in >=2 graphs, but
+`synth fuse` ran at the default `--clusters 24` — xdoc's 72 rows were
+CAP-limited, not data-limited. Fixed same day: fuse-b at `--clusters
+128` minted 118 clusters / 317 templates, bundle-b `construction@
+cdd6f611eb152718` = 82,426 rows with graph-xdoc 354 (x4.9), hops 1,172,
+abstain 10,998 — qa/cf/each byte-identical (receipts build-v3b-*).
+The EVAL side is genuinely at its ceiling: 9 joinable codes across the
+4 eval graphs, ALL fused — the bench's xdoc bucket caps at 27 questions
+no matter how train-side breadth grows. More xdoc MEASUREMENT needs
+more cross-referenced docs REGISTERED in eval, not re-fusing. Lesson
+kept: "starvation is a ceiling" is a data claim — prove it against the
+joinable-code census before shipping it to the docs.
 
 Bench gate note (same law as §10's display caution, one instance
 earlier): the yardstick's exec questions carry `check:"exec"` + a
