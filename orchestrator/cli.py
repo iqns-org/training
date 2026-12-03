@@ -320,6 +320,34 @@ def cmd_hygiene(args):
     _print(res)
 
 
+def cmd_space(args):
+    res = hygiene.space(max_age_d=args.max_age, apply=args.apply)
+    p = res["pressure"]
+    cap = p["cap_gb"]
+    print(f"lane: {p['used_gb']} GB, {p['objects']} objects; cap "
+          f"{cap if cap else 'UNKNOWN (set QTRAIN_VOLUME_GB)'}"
+          + (f" ({p['pct']}%)" if p["pct"] is not None else "")
+          + (f", source: {p['cap_source']}" if cap else ""))
+    for pre, b in p["top"]:
+        print(f"  {b / 1e6:9.0f} MB  {pre}")
+    stale = res["stale_datasets"]
+    if stale:
+        print("datasets/:")
+        for c in stale:
+            print(f"  [{c['verdict']:^8}] {c['bytes'] / 1e6:8.0f} MB  "
+                  f"{c['prefix']}  — {c['why']}")
+    if res["junk_plan"]:
+        print(f"runs/ junk: {len(res['junk_plan'])} keys, "
+              f"{sum(r['size'] for r in res['junk_plan']) / 1e6:.0f} MB "
+              "under the existing proof laws (see qtrain hygiene)")
+    if apply := res["apply"]:
+        print(f"applied: freed {res['freed_bytes'] / 1e6:.0f} MB; "
+              f"unverified {len(res['junk_unverified']) + len(res['datasets_unverified'])}"
+              f"; receipt {res.get('receipt', '-')}")
+    if args.json:
+        _print(res)
+
+
 def cmd_trend(args):
     from . import quality
     res = quality.trend_report(args.domain, limit=args.limit)
@@ -781,6 +809,21 @@ def build_parser():
     s.add_argument("--apply", action="store_true",
                    help="actually delete (default: print the plan only)")
     s.set_defaults(func=cmd_hygiene)
+
+    s = sub.add_parser("space", help="lane capacity governance: used vs "
+                       "declared/API cap, top consumers, runs/ junk plan, "
+                       "and datasets/ generations PROVEN stale (no ledger "
+                       "row names the slice, the domain is known here, and "
+                       "the newest byte is older than --max-age); --apply "
+                       "deletes only proven-stale + classified junk under "
+                       "the verify-after-delete law, receipt to state/")
+    s.add_argument("--max-age", type=float, default=14.0, metavar="DAYS",
+                   help="dataset generations newer than this are never "
+                        "stale (default 14)")
+    s.add_argument("--apply", action="store_true",
+                   help="delete the plan (default: report only)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_space)
 
     s = sub.add_parser("evidence-audit", help="durable-evidence witness "
                        "(SPEC (bc)): HEAD every artifact-claiming row on "

@@ -426,10 +426,17 @@ def vol_get(key: str) -> bytes | None:
 
 
 def vol_list(prefix: str = "") -> list[tuple[str, int]]:
-    """List volume-lane objects as (key, size) — SPEC (ar) hygiene.
-    ListObjectsV2 with continuation paging; query params ride the
-    signature (unsigned = SignatureDoesNotMatch, 13ao tooling law)."""
+    """(key, size) face of vol_list_dated — SPEC (ar) hygiene."""
+    return [(k, s) for k, s, _m in vol_list_dated(prefix)]
+
+
+def vol_list_dated(prefix: str = "") -> list[tuple[str, int, float]]:
+    """List volume-lane objects as (key, size, last-modified epoch) —
+    vol_list proves objects EXIST; staleness needs a CLOCK. Same
+    ListObjectsV2 pager; query params ride the signature (unsigned =
+    SignatureDoesNotMatch, 13ao tooling law)."""
     import xml.etree.ElementTree as ET
+    from datetime import datetime
     c = vol_cfg()
     if not c:
         return []
@@ -459,7 +466,13 @@ def vol_list(prefix: str = "") -> list[tuple[str, int]]:
         ns = root.tag.split("}")[0] + "}" if "}" in root.tag else ""
         for o in root.findall(f"{ns}Contents"):
             k = o.findtext(f"{ns}Key") or ""
-            out.append((k, int(o.findtext(f"{ns}Size") or 0)))
+            mt = o.findtext(f"{ns}LastModified") or ""
+            try:
+                m = datetime.fromisoformat(mt.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                m = 0.0     # age UNKNOWN, not ancient: stale policy must
+                            # treat 0 as "no clock proof" and never delete
+            out.append((k, int(o.findtext(f"{ns}Size") or 0), m))
         if root.findtext(f"{ns}IsTruncated") != "true":
             return out
         token = root.findtext(f"{ns}NextContinuationToken")

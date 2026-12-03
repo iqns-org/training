@@ -20,6 +20,16 @@ def _notify_isolation(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _lane_pressure_inert(monkeypatch):
+    """The submit gate reads QTRAIN_VOLUME_GB — and budget.py runs
+    load_dotenv() at import, so the REAL .env declaration would leak
+    into every test that passes the write probe (and api_cap_gb would
+    then reach the network). Cap undeclared = inert gate by construction;
+    the lane-pressure tests set the env explicitly to arm it."""
+    monkeypatch.delenv("QTRAIN_VOLUME_GB", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _cold_schema_cache():
     """SCHEMA-LINTER CACHE RESET (unknown_keys guard): dispatch caches the
     fixture across calls, but its answer depends on module-level ROOT —

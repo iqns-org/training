@@ -26,7 +26,7 @@ from pathlib import Path
 
 import yaml
 
-from . import budget, families, notify, progress, storage
+from . import budget, families, hygiene, notify, progress, storage
 from .config import ROOT, corpora_dir, corpora_git_sha, resolve_recipe
 from .ledger import Ledger
 from .models import POD_PREFIX, ProviderError, pod_is_ours
@@ -1602,6 +1602,17 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
                         "error": f"volume lane refused the pre-flight "
                                  f"write: {why} — prune runs/ "
                                  "(qtrain hygiene) or grow the volume"}
+            # PRESSURE GATE (2026-12-04): the probe proves a byte fits
+            # NOW; this proves a whole run's artifacts will fit at the
+            # END — e0ecdf's finalize died with the lane at 96%, every
+            # pod-second billed, nothing harvestable. Declared capacity
+            # (env or API) + headroom; unknown cap declines to refuse.
+            why = hygiene.pressure_check()
+            if why:
+                led.update(run_id, state="failed",
+                           error=f"lane preflight: {why}"[:400])
+                return {"run_id": run_id, "status": "error",
+                        "refused": "lane-pressure", "error": why}
         ov = dict(overrides or {})
         if mini:
             # mini trims ROWS (48) and epochs — NEVER the window. (Forcing
@@ -2457,6 +2468,14 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                     "error": f"volume lane refused the pre-flight write: "
                              f"{why} — prune runs/ (qtrain hygiene) or "
                              "grow the volume, then resubmit"}
+        # PRESSURE GATE — same law as submit(): probe = fits now,
+        # pressure_check = the stage's artifact still fits at the end.
+        why = hygiene.pressure_check()
+        if why:
+            led.update(run_id, state="failed",
+                       error=f"lane preflight: {why}"[:400])
+            return {"run_id": run_id, "status": "error",
+                    "refused": "lane-pressure", "error": why}
 
     in_key = f"runs/{from_run}/artifacts.tar.gz"
     # ARTIFACT PREFLIGHT (07bea4 law): every stage reads the from-run's

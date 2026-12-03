@@ -471,3 +471,51 @@ pass `iq inspect` rc=0 (receipt
 `corpora/provenance/construction/2026-12-03/bench-v3-reader-gate.json`,
 iq `22d51658…`); 40 abstain checks are prose text-contracts by design —
 their gold is a refusal, not a program, nothing for the reader to gate.
+
+## 12. Lane capacity governance (2026-12-04)
+
+The volume lane ran the 20 GB era blind: nothing on the controller knew
+the cap, the write probe caught FULL but not ALMOST-FULL, and `datasets/`
+had 692 MB of superseded slices under zero policy (`classify` is scoped
+to `runs/` by design). e0ecdf is the signature failure: the merge agent's
+604 MB finalize PUT died 403 on a 96%-full lane — every pod-second
+billed, artifacts stranded, watcher waiting on a corpse. The volume is
+now 30 GB and the pressure is machinery, not dashboard-guessing:
+
+- **Declared capacity is config, and it is primary.** `QTRAIN_VOLUME_GB`
+  (in `.env`) is the fact the launch gate reads; RunPod's GraphQL volume
+  face 401s for this account's key shape (PROBED 2026-12-04), so
+  `volume_size()` is a best-effort report-side fallback that degrades to
+  `{}` — never a dependency a submission can die on. A stale declaration
+  errs SAFE: the refusal quotes the declared number, and the fix is one
+  .env line.
+- **Headroom gate, pre-pod.** `hygiene.pressure_check()` = probe (a byte
+  fits NOW) plus `lane_refusal(used, cap, QTRAIN_LANE_HEADROOM_GB=2)`
+  (a whole run's artifacts still fit at the END). Wired at both launch
+  sites (submit + submit_stage) right after the quota probe, same
+  refusal shape (`refused: "lane-pressure"`), row failed, zero provider
+  calls. Unknown cap ⇒ the gate declines to refuse on arithmetic over
+  nothing — and does not even LIST the lane (hermetic by construction:
+  conftest delclares, tests arm the env explicitly).
+- **datasets/ staleness joins the proof-before-delete law** as a fourth
+  verdict family (`stale_datasets`): a generation is deletable only when
+  NO ledger row names its sha16 (structured `spec_json` read — a
+  `json.dumps`-of-the-row scan misses every inner-quoted field, the
+  escaped-quote class that broke the first draft), the domain is KNOWN
+  to this ledger (foreign domains = another lane's memory; absence here
+  is not death there), and the newest object's clock is READABLE and
+  older than `--max-age` (default 14 d — an in-flight chain may still
+  claim a young slice; `m = 0` from an unreadable LastModified is
+  age-UNKNOWN, never age-infinity). `qtrain space --apply` deletes only
+  verdict=`stale` + classified `runs/` junk, key by key, under the
+  existing `vol_head == 404` verify law, and writes its receipt to
+  `state/space-*.json` because disk is the only ledger.
+- **`vol_list_dated`** adds the clock column (`key, size,
+  last-modified`) that staleness needs; `vol_list` is its ageless face,
+  so every existing seam and test stays byte-identical.
+
+Live first report (pre-apply): 1.62 GB / 30 GB, 5.4%, 217 objects;
+construction slices stay (ledger-referenced), queer-era slices are
+`young` (4–10.5 d) and will expire into `stale` by policy, not by hand.
+Bench b0d5aa unaffected — it staged, booted and progressed on the room
+the old lane never had.

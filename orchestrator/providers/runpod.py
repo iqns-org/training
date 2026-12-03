@@ -261,3 +261,19 @@ class RunpodProvider:
         """Prepaid balance — a useful hard ceiling signal for budget logic."""
         data = self._req("GET", "/v2/billing/balance")
         return float(data.get("balanceAmount", 0) or 0)
+
+    def volume_size(self, volume_id: str) -> dict:
+        """Network-volume record via GraphQL — REST v2 has no volume
+        face. PROBED 2026-12-04: the REST key 401s at /graphql for this
+        account's shape, so in practice the DECLARED QTRAIN_VOLUME_GB
+        carries the gate; this method is the (degrading, never-raising)
+        auto-discovery path for accounts where it does answer. Unknown
+        schema or offline returns {}."""
+        q = ("query($id: String!) { findNetworkVolumeById(id: $id) "
+             "{ id name size status } }")
+        try:
+            r = self._req("POST", "/graphql",
+                          json={"query": q, "variables": {"id": volume_id}})
+        except ProviderError:
+            return {}
+        return ((r or {}).get("data") or {}).get("findNetworkVolumeById") or {}

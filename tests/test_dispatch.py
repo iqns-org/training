@@ -872,6 +872,37 @@ def test_lane_quota_refuses_before_any_pod(tmp_path, monkeypatch):
     # probe's real PUT would break those tests (hermeticity by design)
 
 
+def test_lane_pressure_refuses_before_pod(tmp_path, monkeypatch):
+    """The 96%-full shape (e0ecdf): the write probe PASSES — one MiB
+    fits NOW — but the merge's own finalize upload would not fit at the
+    END of the run. The declared-cap gate must stop it AT THE CONTROLLER
+    with the same refusal shape as lane-quota: no provider touch, row
+    failed, error names the fix."""
+    monkeypatch.setattr(dispatch.storage, "vol_cfg",
+                        lambda: {"bucket": "v1", "mount": "/data",
+                                 "dc": "EU-RO-1", "key": "k", "secret": "s",
+                                 "endpoint": "e", "region": "EU-RO-1"})
+    monkeypatch.setattr(dispatch.storage, "vol_probe", lambda **kw: None)
+    monkeypatch.setattr(dispatch.storage, "vol_list",
+                        lambda prefix: [("runs/x/artifacts.tar.gz",
+                                         int(2.5e9))])
+    monkeypatch.setenv("QTRAIN_VOLUME_GB", "3")
+    monkeypatch.setenv("QTRAIN_LANE_HEADROOM_GB", "1")
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+
+    class NoProvider:                      # any touch = test failure
+        def balance(self):
+            raise AssertionError("provider touched despite low headroom")
+    monkeypatch.setattr(dispatch, "get_provider", lambda n: NoProvider())
+    res = dispatch.submit_stage("merge", "train-1",
+                                base_model="HuggingFaceTB/x",
+                                provider="runpod")
+    assert res.get("refused") == "lane-pressure", res
+    assert "headroom" in res["error"]
+    led = dispatch.Ledger(tmp_path / "state" / "ledger.db")
+    assert led.get(res["run_id"])["state"] == "failed"
+
+
 def test_submit_stage_awq_traces_two_hops(tmp_path, monkeypatch):
     """awq --from-run <merge>: merge payload has no dataset, its model
     input points at the TRAIN run — calibration pointer is inherited."""
