@@ -23,6 +23,8 @@ def fake_s3(monkeypatch):
     # answers (preflight refusals) monkeypatch it themselves, later = wins.
     monkeypatch.setattr(dispatch.storage, "vol_put",
                         lambda k, d, ct="": calls["put"].append(k))
+    monkeypatch.setattr(dispatch.storage, "vol_del", lambda k: True)
+    monkeypatch.setattr(dispatch.storage, "vol_probe", lambda **kw: None)
     monkeypatch.setattr(dispatch.storage, "vol_head", lambda k: 200)
     monkeypatch.setattr(dispatch.storage, "sha256_file",
                         lambda p: "0" * 64)
@@ -108,6 +110,8 @@ def _vol_puts(tmp_path, monkeypatch):
     puts = []
     monkeypatch.setattr(dispatch.storage, "vol_put",
                         lambda k, d: puts.append((k, d)))
+    monkeypatch.setattr(dispatch.storage, "vol_del", lambda k: True)
+    monkeypatch.setattr(dispatch.storage, "vol_probe", lambda **kw: None)
     return puts
 
 
@@ -833,9 +837,39 @@ def test_submit_stage_awq_missing_source(tmp_path, monkeypatch):
                                  "endpoint": "e", "region": "EU-RO-1"})
     monkeypatch.setattr(dispatch.storage, "vol_get", lambda k: None)
     monkeypatch.setattr(dispatch.storage, "vol_head", lambda k: 200)
+    monkeypatch.setattr(dispatch.storage, "vol_probe", lambda **kw: None)
     monkeypatch.setattr(dispatch, "ROOT", tmp_path)
     res = dispatch.submit_stage("awq", "ghost", provider="runpod")
     assert "no dataset in lineage" in res["error"]
+
+
+def test_lane_quota_refuses_before_any_pod(tmp_path, monkeypatch):
+    """e0ecdf/522b89 law: a full volume must stop the submission AT THE
+    CONTROLLER — refused before provider calls, before script/payload
+    puts, before the ledger row can strand. The merge pod that 'succeeded'
+    for 44 min with an unharvestable 604 MB .part is what this buys."""
+    monkeypatch.setattr(dispatch.storage, "vol_cfg",
+                        lambda: {"bucket": "v1", "mount": "/data",
+                                 "dc": "EU-RO-1", "key": "k", "secret": "s",
+                                 "endpoint": "e", "region": "EU-RO-1"})
+    monkeypatch.setattr(dispatch.storage, "vol_probe",
+                        lambda **kw: "HTTP 403 QuotaExceeded storage quota "
+                                     "exceeded; increase your network "
+                                     "volume size and retry")
+    monkeypatch.setattr(dispatch, "ROOT", tmp_path)
+
+    class NoProvider:                      # any touch = test failure
+        def balance(self):
+            raise AssertionError("provider touched despite full lane")
+    monkeypatch.setattr(dispatch, "get_provider", lambda n: NoProvider())
+    res = dispatch.submit_stage("merge", "train-1",
+                                base_model="HuggingFaceTB/x",
+                                provider="runpod")
+    assert res.get("refused") == "lane-quota", res
+    assert "QuotaExceeded" in res["error"] and "prune" in res["error"]
+    # the DRY-SKIP law needs no assertion here: the existing dry stage
+    # tests do NOT patch vol_probe — if the guard ever fired on dry, the
+    # probe's real PUT would break those tests (hermeticity by design)
 
 
 def test_submit_stage_awq_traces_two_hops(tmp_path, monkeypatch):
@@ -1312,6 +1346,7 @@ def test_submit_stage_preflight_refuses_missing_artifact(tmp_path, monkeypatch):
                                  "endpoint": "e", "region": "EU-RO-1"})
     monkeypatch.setattr(dispatch.storage, "vol_get", lambda k: None)
     monkeypatch.setattr(dispatch.storage, "vol_head", lambda k: 404)
+    monkeypatch.setattr(dispatch.storage, "vol_probe", lambda **kw: None)
     launched = []
     monkeypatch.setattr(dispatch, "_wave_launch",
                         lambda *a, **k: launched.append(a) or (_ for _ in ()).throw(

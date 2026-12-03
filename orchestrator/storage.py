@@ -392,6 +392,28 @@ def vol_del(key: str) -> bool:
     return r.status_code in (204, 200)
 
 
+def vol_probe(nbytes: int = 1 << 20) -> str | None:
+    """Write-probe the volume lane (quota-wall guard, e0ecdf/522b89
+    law 2026-12-04): a full lane 403s the AGENT's artifact upload
+    MID-RUN — the pod dies rich with unharvestable bytes and hours of
+    wall. A 1 MiB controller-side PUT costs one round trip and refuses
+    the launch BEFORE the pod bills. Returns None when the lane
+    accepts writes, else the refusal text. Any failure counts: a lane
+    that cannot be proven writable must not be trusted with a pod.
+    Probe object lives under runs/_preflight/ — hygiene's target if a
+    crash orphans it."""
+    key = "runs/_preflight/probe"
+    try:
+        vol_put(key, b"\0" * nbytes)
+    except Exception as e:                          # noqa: BLE001
+        return str(e)[:200]
+    try:
+        vol_del(key)
+    except Exception:                               # noqa: BLE001
+        pass
+    return None
+
+
 def vol_get(key: str) -> bytes | None:
     c = vol_cfg()
     r = s3_request("GET", c["endpoint"], c["region"], c["key"], c["secret"],

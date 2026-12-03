@@ -1566,6 +1566,21 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
                 "volume lane + --tier community is impossible: RunPod "
                 "network volumes are SECURE-cloud only — drop --tier "
                 "or use --lane presign")
+        if lane == "volume" and not dry:
+            # QUOTA-WALL GUARD (e0ecdf/522b89, 2026-12-04): a full volume
+            # kills jobs at their biggest upload — mid-run, pod-billed,
+            # artifacts stranded. Prove one MiB writable BEFORE staging
+            # (after the contradiction fast-fail: impossible configs must
+            # still refuse with zero writes).
+            why = storage.vol_probe()
+            if why:
+                led.update(run_id, state="failed",
+                           error=f"lane preflight: {why}"[:400])
+                return {"run_id": run_id, "status": "error",
+                        "refused": "lane-quota",
+                        "error": f"volume lane refused the pre-flight "
+                                 f"write: {why} — prune runs/ "
+                                 "(qtrain hygiene) or grow the volume"}
         ov = dict(overrides or {})
         if mini:
             # mini trims ROWS (48) and epochs — NEVER the window. (Forcing
@@ -2406,6 +2421,21 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
         return {"status": "error",
                 "error": f"stage provider {provider!r} not wired yet"}
     result["lane"] = lane
+    if lane == "volume" and not dry:
+        # QUOTA-WALL GUARD (e0ecdf/522b89, 2026-12-04): the merge agent's
+        # 604 MB artifact upload died 403 against a full lane while the
+        # watcher waited on a dead pod — and 522b89 bought the same law
+        # on the controller side (first script PUT refused). Prove 1 MiB
+        # writable BEFORE any pod bills.
+        why = storage.vol_probe()
+        if why:
+            led.update(run_id, state="failed",
+                       error=f"lane preflight: {why}"[:400])
+            return {"run_id": run_id, "status": "error",
+                    "refused": "lane-quota",
+                    "error": f"volume lane refused the pre-flight write: "
+                             f"{why} — prune runs/ (qtrain hygiene) or "
+                             "grow the volume, then resubmit"}
 
     in_key = f"runs/{from_run}/artifacts.tar.gz"
     # ARTIFACT PREFLIGHT (07bea4 law): every stage reads the from-run's
