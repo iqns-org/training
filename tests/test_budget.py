@@ -283,3 +283,24 @@ def test_legacy_bare_float_samples_are_untrusted(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "OBS_FILE", obs)
     assert budget.obs_minutes("awq") == []
     assert budget.est_minutes("awq") == budget.EST_MINUTES["awq"]
+
+
+def test_exec_shape_calibrates_under_its_own_key(tmp_path, monkeypatch):
+    """f580c6 forensics: serve-bench-exec SUCCEEDS (result kind) were
+    dropped (key unknown to OBS_KINDS) — 41c921's measured 83.1 min lost
+    — while the legacy serve-bench key mediated probe-era shapes and
+    capped the next full run at $0.066. Work-shape classes self-calibrate
+    separately; untrusted (v:0) samples are ignored but kept."""
+    monkeypatch.setattr(budget, "OBS_FILE", tmp_path / "obs.json")
+    assert "serve-bench-exec" in budget.OBS_KINDS
+    # static prior until two samples
+    assert budget.est_minutes("serve-bench-exec") == 65
+    budget.record_observed("serve-bench-exec", 83.1)
+    budget.record_observed("serve-bench-exec", 61.9)
+    assert budget.est_minutes("serve-bench-exec") == 72.5   # median lands
+    # untrusted marks vanish from the median, survive in the file
+    (tmp_path / "obs.json").write_text(json.dumps({
+        "serve-bench": [{"min": 7.5, "v": 0}, {"min": 61.85, "v": 2},
+                        {"min": 65.86, "v": 2}]}))
+    assert budget.est_minutes("serve-bench") == pytest.approx(63.855)
+    assert budget.obs_minutes("serve-bench") == [61.85, 65.86]

@@ -100,7 +100,16 @@ BILLED = ("pending", "provisioning", "running", "uploading")
 # job-class default, and must not be polluted by mini validations.
 OBS_FILE = Path(os.environ.get("QTRAIN_BUDGET_OBS",
                                str(ROOT / "state" / "budget_obs.json")))
-OBS_KINDS = ("merge", "onnx", "int8", "awq", "serve-bench")
+OBS_KINDS = ("merge", "onnx", "int8", "awq", "serve-bench",
+             # serve-bench-exec joins its own key (f580c6 forensics):
+             # the exec-A/B shape SUCCEEDS under kind serve-bench-exec
+             # (result.get("kind") feeds record_observed), and its
+             # measured 41c921 = 83.1 min was silently dropped because
+             # the key was unknown — while the legacy serve-bench key
+             # poisoned the median with Nov probe-era shapes (7.5-10.5
+             # min, untrusted-marked v:0). Work-shape classes self-
+             # calibrate separately or the profile lies.
+             "serve-bench-exec")
 
 
 def _obs():
