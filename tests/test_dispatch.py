@@ -1456,3 +1456,21 @@ def test_harvest_verdict_before_mirror(tmp_path, monkeypatch):
         Exception("peer closed connection without sending complete "
                   "message body (received 12 bytes)"))
 
+
+
+def test_bench_cfg_prefers_corpora(tmp_path, monkeypatch):
+    # 2026-12-03: authored eval is authority in corpora/bench/; the
+    # legacy training-tmp path is a migration fallback, never a winner
+    corp = tmp_path / "corpora"
+    (corp / "bench").mkdir(parents=True)
+    root = tmp_path / "training"
+    (root / "tmp" / "kb-bench").mkdir(parents=True)
+    monkeypatch.setattr(dispatch, "corpora_dir", lambda: corp)
+    monkeypatch.setattr(dispatch, "ROOT", root)
+    assert dispatch._bench_cfg_path() is None          # neither: None
+    legacy = root / "tmp" / "kb-bench" / "construction.json"
+    legacy.write_text("{}")
+    assert dispatch._bench_cfg_path() == legacy        # fallback works
+    fresh = corp / "bench" / "construction.json"
+    fresh.write_text("{}")
+    assert dispatch._bench_cfg_path() == fresh         # corpora WINS

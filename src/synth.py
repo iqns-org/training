@@ -18,7 +18,11 @@ ir-ast-sanity.py (Pass-1 validator), ir-check-scenarios.py (variant
 expansion + closed-world Fixture executor for mechanical asserts — P3).
 
 Derived output is regenerable, not curated (FRAMEWORK §10): templates land
-under $CORPORA_DIR/generate/derived/; rows/DPO/audit under training tmp.
+under $CORPORA_DIR/generate/derived/. Authority by location (restructure
+2026-12-03): canonical graphs + SPLITS read from $CORPORA_DIR/ledger/,
+authored bench configs from $CORPORA_DIR/bench/, verify receipts to
+$CORPORA_DIR/provenance/ — training tmp is session scratch, never cited
+as an input.
 
 Usage:
   bin/synth derive [--systems a,b] [--per-code N] [--limit N] [--no-dpo]
@@ -62,7 +66,50 @@ else:
         ROOT.parent / "corpora").is_dir() else ROOT
 SCEN_ROOT = DATA_ROOT / "generate" / "scenarios"
 DERIVED_ROOT = DATA_ROOT / "generate" / "derived"
+# 2026-12-03 restructure: authority lives BY LOCATION in corpora. The
+# ledger is the rebuild authority (canonical graphs + SPLITS + SOURCES),
+# provenance the evidence record, bench/ the authored eval configs.
+# training/tmp copies are session scratch — never cite them as inputs.
+BENCH_ROOT = DATA_ROOT / "bench"
+LEDGER_ROOT = DATA_ROOT / "ledger"
+PROVENANCE_ROOT = DATA_ROOT / "provenance"
 TMP = ROOT / "tmp" / "synth"
+
+
+def ledger_graphs(domain: str) -> Path:
+    """Newest date-stamped canonical ttl@h snapshot for a domain:
+    ledger/<domain>/graphs/<date>/. Sorting is the point of the dated
+    layout — a lane rebuild must be reproducible from the ledger alone."""
+    root = LEDGER_ROOT / domain / "graphs"
+    if not root.is_dir():
+        raise SystemExit(f"no ledger graphs for {domain!r}: {root} — "
+                         "the rebuild authority lives in corpora/ledger/")
+    dates = sorted(d for d in root.iterdir() if d.is_dir())
+    if not dates:
+        raise SystemExit(f"ledger graphs dir has no snapshots: {root}")
+    return dates[-1]
+
+
+def resolve_graphs(arg: str) -> Path:
+    """Positional graph source: a real path (file or dir) wins verbatim;
+    a bare domain name maps to the ledger's newest snapshot. Missing
+    paths raise HERE, at resolution — not later as a silent 0-template
+    run (the original '0 templates' mystery was a wrong path that nobody
+    asserted on)."""
+    p = Path(arg)
+    if p.exists():
+        return p
+    if (LEDGER_ROOT / arg).is_dir():
+        return ledger_graphs(arg)
+    raise SystemExit(f"graph source {arg!r} is neither a path that exists "
+                     f"nor a ledger domain ({LEDGER_ROOT / arg})")
+
+
+def bench_cfg_path(domain: str) -> Path:
+    """Bench config home: corpora/bench/<domain>.json (authored eval =
+    authority). Legacy tmp/kb-bench paths are read only as migration
+    fallbacks by callers that ask for them."""
+    return BENCH_ROOT / f"{domain}.json"
 
 # Source tasks whose learned target is an IR program under its own context.
 SOURCE_SYSTEMS = ("nl-to-ir", "valid-program", "program-transform", "semantic-edit")
@@ -1177,7 +1224,7 @@ def _fuse_cluster(code, members, graphs):
 
 
 def cmd_graph(args):
-    src = Path(args.ttl)
+    src = resolve_graphs(args.ttl)
     files = [src] if src.is_file() else sorted(src.rglob("*.ttl"))
     out_root = Path(args.out) if args.out else DERIVED_ROOT
     stats = {"files": 0, "templates": 0, "facts": 0, "skipped": 0,
@@ -1556,7 +1603,7 @@ def cmd_fuse(args):
     identity CLAIM, so _fuse_codes joins on exact code equality only.
     G7-safe BY CONSTRUCTION: point it at one split's graph dir and the
     fusion never sees the other split."""
-    src = Path(args.ttl)
+    src = resolve_graphs(args.ttl)
     files = [src] if src.is_file() else sorted(src.rglob("*.ttl"))
     out_root = Path(args.out) if args.out else DERIVED_ROOT
     stats = {"files": 0, "graphs": 0, "clusters": 0, "templates": 0,
@@ -1723,8 +1770,8 @@ def cmd_bench(args):
                     continue
             qs.append(q)
             per_bucket[tag] = kept = kept + 1
-    out = Path(args.out) if args.out else \
-        ROOT / "tmp" / "kb-bench" / "construction.json"
+    out = Path(args.out) if args.out else bench_cfg_path(
+        args.domain or Path(args.dir).name.removesuffix("-eval"))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({
         "targets": [], "questions": qs, "repeats": 1,
@@ -2227,7 +2274,7 @@ def cmd_verify(args):
             clean += int(m.group(3))
     pct = round(clean / max(1, held), 3)
 
-    receipt_path = DATA_ROOT / "datasets" / domain / "verify.json"
+    receipt_path = PROVENANCE_ROOT / domain / "verify.json"
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     prev = {}
     if receipt_path.is_file():
@@ -3236,7 +3283,11 @@ def main(argv=None):
     be.add_argument("--per", type=int, default=40,
                     help="questions sampled per bucket (seeded)")
     be.add_argument("--seed", default="7")
-    be.add_argument("--out", help="config json (default tmp/kb-bench/construction.json)")
+    be.add_argument("--domain", default="",
+                    help="ledger/bench domain (default: --dir name minus "
+                         "the -eval suffix)")
+    be.add_argument("--out", help="config json (default corpora "
+                    "bench/<domain>.json — authored eval is authority)")
     be.set_defaults(func=cmd_bench)
     r = sub.add_parser("rows", help="expand derived templates → jsonl")
     r.add_argument("--task")

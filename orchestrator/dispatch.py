@@ -1952,8 +1952,10 @@ STAGE_SPECS = {
                     # of the full vLLM closure dominates (~10 min), boot
                     # + first-request warmup ~10, probes minutes. The
                     # obs median self-calibrates like awq's did.
-                    # EXEC-A/B UPDATE (2026-12-02): when tmp/kb-bench/
-                    # construction.json ships, the profile is NOT the
+                    # EXEC-A/B UPDATE (2026-12-02, re-homed 2026-12-03):
+                    # when the corpora bench config ships (see
+                    # _bench_cfg_path — corpora/bench/ is authority),
+                    # the profile is NOT the
                     # probe-era ~10 min the obs median remembers — base
                     # download + 2×227 temp-0 chats run ~40-50 min on a
                     # PRO-4000-class card, 2× that on a cheap Ada, and
@@ -2176,15 +2178,28 @@ def _lineage_holdout(get_run, run_id: str, depth: int = 5) -> dict | None:
     return None
 
 
+def _bench_cfg_path():
+    """Construction-lane bench config, NEW-HOME-FIRST (2026-12-03
+    restructure: authored eval is authority and lives in
+    corpora/bench/; the training tmp path is a migration fallback,
+    last-looked-for, never authoritative). None = no bench to ship."""
+    for cand in (corpora_dir() / "bench" / "construction.json",
+                 ROOT / "tmp" / "kb-bench" / "construction.json"):
+        if cand.is_file():
+            return cand
+    return None
+
+
 def _bench_ship() -> bool:
     """Exec-A/B profile predicate (2026-12-02): the bench ships whenever
     the workstation has BOTH the bench config and the relocatable scorer
     trio — submit_stage and preflight must agree on this, so it lives
     once, here."""
-    return ((ROOT / "tmp" / "kb-bench" / "construction.json").is_file()
-            and all((ROOT / rel).is_file() for rel in
-                    ("orchestrator/bench.py", "src/ir-compile.py",
-                     "src/ir-check-scenarios.py", "src/ir-ast-sanity.py")))
+    bc = _bench_cfg_path()
+    return bc is not None and all(
+        (ROOT / rel).is_file() for rel in
+        ("orchestrator/bench.py", "src/ir-compile.py",
+         "src/ir-check-scenarios.py", "src/ir-ast-sanity.py"))
 
 
 def budget_kind(kind: str) -> str:
@@ -2494,12 +2509,12 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
         # and adapter get graded by the SAME engine, the SAME scorer,
         # the SAME messages shape the training rows use. No bench file
         # = legacy capability probes, behavior unchanged.
-        bench_cfg = ROOT / "tmp" / "kb-bench" / "construction.json"
+        bench_cfg = _bench_cfg_path()
         trio = {"bench.py": ROOT / "orchestrator" / "bench.py",
                 "ir-compile.py": ROOT / "src" / "ir-compile.py",
                 "ir-check-scenarios.py": ROOT / "src" / "ir-check-scenarios.py",
                 "ir-ast-sanity.py": ROOT / "src" / "ir-ast-sanity.py"}
-        if bench_ship:
+        if bench_ship and bench_cfg is not None:
             ab = base_model or _recipe_base_from_row(from_run, leg) or ""
             if not ab:
                 err = ("serve-bench with bench.json needs a base model — "
@@ -2517,7 +2532,7 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                                "sha256": hashlib.sha256(data).hexdigest()})
             cmd += (f" --bench /work/inputs/bench.json"
                     f" --base {shlex.quote(base_model)}")
-        elif bench_cfg.is_file() and not bench_ship:
+        elif bench_cfg is not None and not bench_ship:
             print("stage: bench.json present but scorer trio incomplete"
                   " — shipping legacy probes", file=sys.stderr)
     if spec.get("prelude"):

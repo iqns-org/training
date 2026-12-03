@@ -537,3 +537,28 @@ def test_literal_escape_roundtrip(synth, tree, tmp_path):
                               "--out", str(out), "--max-each", "0"])
     assert code == 0 and stats["preflight_fail"] == []
     assert stats["templates"] >= 1
+
+
+# ---- 2026-12-03 restructure seams: authority resolves by location ----
+
+
+def test_resolve_graphs_domain_shorthand(synth, tmp_path, monkeypatch):
+    led = tmp_path / "ledger" / "construction" / "graphs"
+    (led / "2026-12-01").mkdir(parents=True)
+    (led / "2026-11-30").mkdir()
+    (led / "2026-12-01" / "abc.ttl").write_text("x")
+    monkeypatch.setattr(synth, "LEDGER_ROOT", tmp_path / "ledger")
+    # a bare domain name maps to the NEWEST snapshot
+    assert synth.resolve_graphs("construction") == led / "2026-12-01"
+    # an existing real path wins verbatim, domain or not
+    assert synth.resolve_graphs(str(led / "2026-11-30")) == led / "2026-11-30"
+    # a missing path that is not a domain raises HERE — the '0 templates'
+    # class of silent wrong-path runs is now impossible
+    with pytest.raises(SystemExit):
+        synth.resolve_graphs("nonexistent-lane")
+
+
+def test_bench_cfg_path_is_corpora_first(synth, monkeypatch):
+    monkeypatch.setattr(synth, "BENCH_ROOT", Path("/x/corpora/bench"))
+    assert synth.bench_cfg_path("construction") == Path(
+        "/x/corpora/bench/construction.json")
