@@ -178,7 +178,23 @@ def _run_bench(api_base: str, args) -> dict:
     verdict and a local verdict CANNOT drift by construction. The ctx
     is sent as the assistant preamble — the SAME shape the training
     rows carry — because a bench that chats user-only grades the
-    packaging seam, not the knowledge."""
+    packaging seam, not the knowledge.
+
+    BATCHED (2026-12-04): questions ride concurrent waves
+    (--bench-parallel, default 32) — vLLM's continuous batching turns
+    per-STEP into per-BATCH weight reads, so aggregate decode scales
+    ~linearly with in-flight requests until KV saturates (the queued
+    overflow just waits server-side). Wall time: hours -> minutes, and
+    the cheap slow cards stop mattering. Laws the rewrite preserves:
+    request bytes identical (temp 0, seed 7, per-row max_tokens), rows
+    in CONFIG order regardless of completion order, one bad request is
+    a measured error row (never a crash), bucket tallies unchanged.
+    Numerics honesty: wave shape changes bf16 reduction order, so a
+    borderline answer may flip between parallel levels — this rides
+    INSIDE the documented ~±10% card-family drift envelope (996ed2 vs
+    97ce14, same requests), and the pairing law was always
+    card-family-scoped, never bit-scoped. --bench-parallel 1 is the
+    serial escape: byte-identical legacy path for receipt replication."""
     benchmod = _import_scorer()
     cfg = json.loads(open(args.bench).read())
     bad = _gold_audit(benchmod, cfg["questions"])
@@ -188,15 +204,15 @@ def _run_bench(api_base: str, args) -> dict:
         raise RuntimeError(f"gold self-audit FAILED on {len(bad)} row(s) "
                            f"(engine/row fault, NOT a model result; "
                            f"first 3: {bad[:3]})")
+    parallel = max(1, int(getattr(args, "bench_parallel", 32) or 32))
+    req_timeout = 600 if parallel > 1 else 240
     out = {}
     for name, label in ((args.served, "base"), (args.adapter_name, "adapter")):
-        per, rows = {}, []
-        for q in cfg["questions"]:
-            bucket = _bucket_of(q)
-            cell = per.setdefault(bucket, {"pass": 0, "fail": 0,
-                                           "other": 0, "n": 0})
-            cell["n"] += 1
-            row = {"id": q["id"], "bucket": bucket, "verdict": "other"}
+        t0 = time.time()
+
+        def ask(q):
+            row = {"id": q["id"], "bucket": _bucket_of(q),
+                   "verdict": "other"}
             try:
                 r = post(f"{api_base}/v1/chat/completions", {
                     "model": name,
@@ -205,7 +221,7 @@ def _run_bench(api_base: str, args) -> dict:
                                  {"role": "user", "content": q["prompt"]}],
                     "temperature": 0, "seed": 7,
                     "max_tokens": int(q.get("max_tokens", 640))},
-                    timeout=240)
+                    timeout=req_timeout)
                 answer = r["choices"][0]["message"]["content"]
                 row["verdict"] = benchmod.score(q.get("check", "exec"),
                                                 answer, q)
@@ -214,12 +230,29 @@ def _run_bench(api_base: str, args) -> dict:
                 # truncates them and poisons any later local re-grade
             except Exception as e:           # noqa: BLE001 — one bad
                 row["error"] = str(e)[:160]  # request is a measurement
+            return row
+
+        if parallel == 1:                    # legacy serial path, as-is
+            rows = [ask(q) for q in cfg["questions"]]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            # map preserves input order; rows land in CONFIG order even
+            # though completions interleave (receipt pairing depends on
+            # it, and a diffable rows file is a forensics law)
+            with ThreadPoolExecutor(max_workers=parallel) as ex:
+                rows = list(ex.map(ask, cfg["questions"]))
+        per = {}
+        for row in rows:
+            cell = per.setdefault(row["bucket"], {"pass": 0, "fail": 0,
+                                                  "other": 0, "n": 0})
+            cell["n"] += 1
             cell["pass" if row["verdict"] == "PASS" else
                  "fail" if row["verdict"] == "FAIL" else "other"] += 1
-            rows.append(row)
         tot = {k: sum(c[k] for c in per.values())
                for k in ("pass", "fail", "other", "n")}
-        out[label] = {"per_bucket": per, "overall": tot, "rows": rows}
+        out[label] = {"per_bucket": per, "overall": tot, "rows": rows,
+                      "bench_s": round(time.time() - t0, 1),
+                      "parallel": parallel}
     silent = _flood_counts(out)
     if silent:
         # backstop for faults the audit cannot see (engine drifts
@@ -289,8 +322,14 @@ def main() -> int:
                          "(d9417a death: Errno 98 from the neighbor)")
     ap.add_argument("--max-len", type=int, default=4096)
     ap.add_argument("--gpu-util", type=float, default=0.90)
-    ap.add_argument("--ready-timeout", type=int, default=1200,
-                    help="vLLM cold start incl. first-run compile")
+    ap.add_argument("--ready-timeout", type=int, default=2700,
+                    help="vLLM cold start incl. first-run compile — "
+                         "286e9d died HERE (2026-12-04): a pod's cold "
+                         "HF route took 1127s to load a 0.67GB model "
+                         "and the 1200s watchdog SIGTERM'd a server "
+                         "that was one JIT build from serving. Boot "
+                         "is a NETWORK race, not a compute budget — "
+                         "outwait it, don't out-think it.")
     ap.add_argument("--base", default="",
                     help="adapter mode: HF id of the model the LoRA was "
                          "trained on. With --bench, vLLM boots THIS base "
@@ -307,6 +346,10 @@ def main() -> int:
     ap.add_argument("--adapter-name", default="construct-adapter")
     ap.add_argument("--bench-per", type=int, default=0,
                     help="cap questions per bucket (0 = all)")
+    ap.add_argument("--bench-parallel", type=int, default=32,
+                    help="concurrent in-flight bench requests (vLLM "
+                         "continuous batching: waves turn hours into "
+                         "minutes; 1 = legacy serial byte-path)")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)

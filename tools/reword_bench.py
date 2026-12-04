@@ -24,7 +24,11 @@ Laws:
   a PARTIAL reword measures nothing.
 - entity law: the captured entity token appears verbatim in the reword
   (gold IR references it; a renamed entity silently retargets).
+- --src/--dst generalize the tool to any yardstick file (v2 widening,
+  2026-12-04); the DEFAULTS are the phase-0 pair, so the byte-identity
+  law keeps pinning the exact shipped twin.
 """
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -38,7 +42,12 @@ DST = BENCH / "construction-reword-20261204.json"
 
 
 def main():
-    data = json.loads(SRC.read_text())
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default=str(SRC))
+    ap.add_argument("--dst", default=str(DST))
+    args = ap.parse_args()
+    src, dst = Path(args.src), Path(args.dst)
+    data = json.loads(src.read_text())
     misses, out_q = [], []
     for q in data["questions"]:
         new = reword(q["id"], q["prompt"])
@@ -63,13 +72,14 @@ def main():
         sys.exit(1)
     out = dict(data)
     out["questions"] = out_q
-    out["_reword"] = {"of": SRC.name, "tool": "training/tools/reword_bench.py",
+    out["_reword"] = {"of": src.name,
+                      "tool": "training/tools/reword_bench.py",
                       "law": "deterministic tables + sha256(id) rotation; "
                              "only prompt differs; ids/ctx/check/gold frozen"}
-    DST.write_text(json.dumps(out, indent=1) + "\n")
+    dst.write_text(json.dumps(out, indent=1) + "\n")
 
     fam = lambda i: str(i).rsplit("--", 1)[-1].split("#")[0]
-    print(f"wrote {DST.name}: {len(out_q)} questions reworded")
+    print(f"wrote {dst.name}: {len(out_q)} questions reworded")
     seen = {}
     for a, b in zip(data["questions"], out_q):
         f = fam(a["id"])

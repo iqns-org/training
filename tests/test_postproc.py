@@ -155,3 +155,59 @@ def test_serve_bench_model_summary(tmp_path):
     s = sb.model_summary(str(tmp_path))
     assert s["dtype_bytes"]["BF16"] == 20000
     assert s["dtype_bytes"]["I32"] == 200
+
+
+def test_serve_bench_batched_waves(tmp_path, monkeypatch):
+    """BENCH BATCHING (2026-12-04): questions ride concurrent waves
+    (vLLM continuous batching — hours -> minutes, cheap cards stop
+    mattering) while every old law survives: config-order rows, one
+    request per question with byte-identical payloads, per-label
+    tallies, and --bench-parallel 1 = the legacy serial path."""
+    import argparse
+    import json
+    import threading
+    import time as _t
+    import serve_bench as sb
+
+    box = {"live": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def fake_post(url, payload, timeout=None):
+        with lock:
+            box["live"] += 1
+            box["peak"] = max(box["peak"], box["live"])
+        _t.sleep(0.05)
+        with lock:
+            box["live"] -= 1
+        return {"choices": [{"message": {"content": "ANSWER"}}]}
+
+    class FakeBench:
+        @staticmethod
+        def score(check, text, q):
+            return "PASS"            # gold audit + rows both pass
+
+    monkeypatch.setattr(sb, "post", fake_post)
+    monkeypatch.setattr(sb, "_import_scorer", lambda: FakeBench)
+    qs = ([{"id": f"g/x--qa#{i}", "bucket": "graph-qa", "ctx": f"c{i}",
+            "prompt": f"p{i}", "gold": "kb:a kb:p kb:v", "check": "exec"}
+           for i in range(12)]
+          + [{"id": f"g/y--abstain#{i}", "bucket": "abstain",
+              "ctx": f"c{i}", "prompt": f"q{i}", "gold": "NOT DERIVABLE",
+              "check": "prose"} for i in range(6)])
+    cfg = tmp_path / "bench.json"
+    cfg.write_text(json.dumps({"questions": qs}))
+    args = argparse.Namespace(bench=str(cfg), served="base-model",
+                              adapter_name="ad", bench_parallel=8)
+    out = sb._run_bench("http://x", args)
+    rows = out["adapter"]["rows"]
+    assert [r["id"] for r in rows] == [q["id"] for q in qs]  # CONFIG order
+    assert out["adapter"]["overall"]["pass"] == 18
+    assert out["base"]["overall"]["pass"] == 18
+    assert box["peak"] > 1                      # genuinely concurrent
+    assert out["adapter"]["bench_s"] >= 0
+    # serial escape hatch: identical rows/ids, one in flight
+    box["peak"] = 0
+    args.bench_parallel = 1
+    out2 = sb._run_bench("http://x", args)
+    assert out2["adapter"]["rows"] == rows
+    assert box["peak"] == 1

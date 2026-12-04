@@ -676,3 +676,55 @@ document honest: train-side facts only, xdoc ceiling rises with the eval
 graph it is graded against), not weights.
 
 Suite: 426 passed, 2 skipped.
+
+## 16. Bench batching + widened yardsticks (2026-12-04/05)
+
+**serve_bench batching** (`--bench-parallel`, default 32): the 227×2
+exec-tier loop was sequential — ~8s/question, 67 wall-minutes on a
+Blackwell, because a small model's decode is latency-bound ONE
+REQUEST AT A TIME. vLLM's continuous batching turns per-STEP into
+per-BATCH weight reads, so questions now ride concurrent waves:
+aggregate decode scales ~linearly in-flight until KV saturates, hours
+collapse toward minutes, and the $0.24 slow cards stop costing wall-
+time leverage. Preserved laws: request bytes identical (temp 0,
+seed 7, per-row max_tokens), rows in CONFIG order regardless of
+completion order (ex.map), one bad request = a measured error row,
+flood-gate unchanged, `--bench-parallel 1` = byte-identical serial
+escape. Honest caveat: wave shape perturbs bf16 reduction order, so a
+borderline answer may flip between parallel levels — INSIDE the
+documented ~±10% card-family drift envelope (996ed2/97ce14); pairing
+was always card-family-scoped, never bit-scoped.
+
+**286e9d post-mortem — boot is a network race:** the raw bench died at
+`ready-timeout 1200` on an RTX 2000 Ada ($0.24 — market discipline at
+work): the pod's cold HF route took **1127s to pull a 0.67GB model**,
+and the watchdog SIGTERM'd a server one flashinfer-JIT away from
+serving. Fix in the script (ready-timeout 1200→2700): cheap cards are
+cheap partly BECAUSE their network is cold; outwait it, don't
+out-think it. $0.10 burned, lesson harvested.
+
+**Widened yardsticks (bench v2):** `synth bench --per 120` against the
+eval split gives **627 questions** (120×5 families + ALL 27 xdocs —
+the cross-doc ceiling is supply, not a flag, and lifts only when new
+PDFs cross-reference INSIDE the eval graph, G7). The frozen 227 are a
+VERIFIED exact-id subset (same seeded prefix of the same stamped
+files; rows byte-identical except the added `bucket` field), and the
+twin rewords shared ids identically (227/227) — v2-vs-b0d5aa/198894
+pair directly on the old ids while 400 fresh questions per side add
+resolution exactly where v4 will climb past a 227-question floor.
+Receipts: `corpora/provenance/construction/2026-12-04/bench-v2-widen.
+json` (shas b2945110 / bf2a978b).
+
+**Tables widened with them:** the v2 draw exposed 13 prompts outside
+the phase-0 frames (`hasequipment` renderings, `xabst` bracketed
+source-document shape, `xhop` two-hop cross-doc). Additions are
+APPEND-ONLY (new predicate keys, frames added at the tail where the
+first-match order makes stealing impossible) and the shipped 227-twin
+rebuilds BYTE-IDENTICAL after the widen — the test that makes "the
+diagnostic and the cure cannot drift" survive its own extension.
+Side effect: a future `bundle --forms 3` regen now covers those
+train-side shapes too (the 2,293 v4-uncovered bases shrink).
+
+**First pod run of the waves:** 789c65 (v2-era twin bench... note: it
+carries the phase-0 227 twin file — staged before v2 existed; v2
+re-runs queue behind it as chain B).

@@ -37,7 +37,7 @@ import re
 
 PREDS = ["ismemberpartof", "hasmemberpart", "islocatedin", "hasparticipant",
          "categorises", "classifiedby", "comment", "evidence", "isabout",
-         "label", "type"]
+         "label", "type", "hasequipment"]   # +2026-12-04 v2-widen draws
 PRX = "(?P<p>" + "|".join(sorted(PREDS, key=len, reverse=True)) + ")"
 # entities: single or spaced tokens, anchored by the literal frame around
 # them (fullmatch keeps the tail literal from being swallowed)
@@ -72,6 +72,9 @@ Q = {
                     "What falls under {E}'s categorisation?"],
     "classifiedby": ["What is {E} classified under?",
                      "Which classification covers {E}?"],
+    "hasequipment": ["What equipment does {E} involve?",
+                     "What's {E} equipped with?",
+                     "Which equipment items link to {E}?"],
 }
 IMP = {
     "label": ["Look up the name for {E}.", "Report what {E} is labelled."],
@@ -91,6 +94,8 @@ IMP = {
                 "Write out the note on {E}."],
     "categorises": ["Report what {E} classifies."],
     "classifiedby": ["Report under what {E} is classified."],
+    "hasequipment": ["Note down the equipment tied to {E}.",
+                     "Look up what equipment {E} lists."],
 }
 EACH = {
     "evidence": ["Name every piece of evidence tied to {E}.",
@@ -116,6 +121,10 @@ EACH = {
     "islocatedin": ["Where is {E} placed? List every location."],
     "ismemberpartof": ["Name every larger item {E} belongs to."],
     "categorises": ["Name everything {E} classifies."],
+    "hasequipment": ["Name every piece of equipment linked to {E}.",
+                     "What's the complete equipment list for {E}? "
+                     "Every item.",
+                     "List all equipment associated with {E}."],
 }
 # hop composition
 HP1 = {"ismemberpartof": "name whatever contains it",
@@ -126,7 +135,8 @@ HP1 = {"ismemberpartof": "name whatever contains it",
        "hasparticipant": "name who takes part in it",
        "evidence": "give its supporting references",
        "categorises": "say what it classifies",
-       "classifiedby": "say what it falls under"}
+       "classifiedby": "say what it falls under",
+       "hasequipment": "name the equipment it lists"}
 HP2 = {"label": "what that answer is called",
        "type": "what kind that answer is",
        "isabout": "what that answer covers",
@@ -216,6 +226,22 @@ def _frames():
         "link land in?",
         "Follow {E}'s cross-document counterpart: name the document it "
         "points to."]))
+    # xabst (v2-widen, 2026-12-04): "What is the source document of the
+    # clause 1.1 [part-1-1]?" — the bracketed qualifier rides INSIDE E so
+    # the entity law keeps the token verbatim without a new fill token.
+    add((re.compile(r"What is the source document of (?:the )?"
+                    rf"(?P<E>clause [^\[]+\[[^\]]+\])\?"), lambda m: [
+        "Where does {E} come from — which source document?",
+        "Which document is {E} drawn from?",
+        "Can you name the source document for {E}?"]))
+    # xhop: "Which document states the clause that 1.3 links to?" —
+    # two-hop cross-document question, entity is the link origin.
+    add((re.compile(r"Which document states the clause that "
+                    rf"(?P<E>[\w.-]+) links to\?"), lambda m: [
+        "Which document covers the clause linked from {E}?",
+        "Follow {E}'s link: which document states the clause it reaches?",
+        "Where is the clause that {E} points to written down? "
+        "Name the document."]))
     return fr
 
 
