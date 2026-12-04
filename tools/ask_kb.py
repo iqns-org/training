@@ -117,6 +117,12 @@ def main():
         print(f"[model {model}]\nQ: {args.question}\nA:\n{ask(args.url, model, ctx, args.question)}")
         return 0
     qs = json.loads(Path(args.bench).read_text())["questions"]
+    if args.id or args.pick:      # widen default: v2 superset may hold it
+        v2 = Path(args.bench).with_name("construction-v2.json")
+        if v2.is_file():
+            seen = {q["id"] for q in qs}
+            qs += [q for q in json.loads(v2.read_text())["questions"]
+                   if q["id"] not in seen]
     if args.id:
         sel = [q for q in qs if args.id in q["id"]]
     elif args.pick:
