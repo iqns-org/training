@@ -50,7 +50,8 @@ mcp = FastMCP(
         "citations (money caps, deadman, holdout, Qwen3.5 traps, pair "
         "mode, scrub discipline). BOOTSTRAP: read trainer://state (live "
         "money/jobs/pods/lane), trainer://capacity (GPU classes), "
-        "trainer://lane (storage pressure) — and the prompts "
+        "trainer://lane (storage pressure), trainer://docs (design-doc "
+        "index; trainer://docs/<name> serves one) — and the prompts "
         "(orientation / plan_training / run_pipeline / status_report / "
         "troubleshooting) walk the full lifecycle from first contact to "
         "pipeline orchestration."),
@@ -564,6 +565,50 @@ def log_resource(run_id: str) -> str:
     r = job_logs(run_id, tail=200)
     return "\n".join(r.get("lines", [])) if r.get("lines") \
         else json.dumps(r, default=str)
+
+
+# design docs are part of the bootstrap: laws tell an agent what not to
+# break; the docs carry WHY (lane doctrine, bench law, framework phases).
+# Allowlist = *.md under docs/, resolved-parent pinned, size-capped — a
+# resource must not become an arbitrary-file-read primitive.
+DOC_PURPOSE = {
+    "SPEC.md": "system spec: lanes, ledger law, budget gates, providers",
+    "KB-LANE.md": "construction-KB lane: IQIR-v2 dialect, stamps/floors, "
+                  "cap-vs-ceiling audit, transfer twin result (sec 10-14)",
+    "FRAMEWORK.md": "capability framework: synthesis phases, oracle plan",
+    "BENCHMARK.md": "bench doctrine: closed-world golds, exec-tier scoring",
+    "NANO0-LANE.md": "fleet serving lane on nano0 (arm64, models dir)",
+    "ORACLES.md": "oracle inventory: what verifies what",
+    "RUNTIMES.md": "runtime images: vLLM/axolotl status",
+    "KB-ACCEPT-2026-12-01.md": "KB acceptance review + remediation list",
+    "IQIR-V2-REMEDIATION.md": "IQIR-v2 grammar remediation",
+}
+
+
+@mcp.resource("trainer://docs")
+def docs_index_resource() -> str:
+    """Index of design docs an agent may read deeper through
+    trainer://docs/<name>, each with its purpose."""
+    d = ROOT / "docs"
+    rows = []
+    for f in sorted(d.glob("*.md")) if d.is_dir() else []:
+        rows.append({"doc": f.name,
+                     "purpose": DOC_PURPOSE.get(f.name, ""),
+                     "size_kb": round(f.stat().st_size / 1024, 1)})
+    return json.dumps({"docs": rows}, indent=1)
+
+
+@mcp.resource("trainer://docs/{name}")
+def doc_resource(name: str) -> str:
+    """One design doc (markdown). Refuses traversal, non-md, and >256 KB."""
+    p = (ROOT / "docs" / name).resolve()
+    if p.parent != (ROOT / "docs").resolve() or p.suffix != ".md" \
+            or not p.is_file():
+        return json.dumps({"error": f"not a serveable doc: {name!r} "
+                                    "(*.md under docs/ only)"})
+    if p.stat().st_size > 256 * 1024:
+        return json.dumps({"error": f"{name} exceeds the 256 KB cap"})
+    return p.read_text()
 
 
 def _lane_get(key: str, provider: str = "runpod") -> bytes | None:

@@ -411,3 +411,31 @@ def test_prompts_carry_the_laws_not_boilerplate(tmp_path, monkeypatch):
     p = render("run_pipeline")
     assert "QTRAIN_BENCH_PATH" in p and "from_run" in p \
         and "evidence_audit" in p
+
+
+def test_docs_resource_index_serve_and_traversal(tmp_path, monkeypatch):
+    """design docs join the bootstrap surface, pinned as a sandbox:
+    *.md under docs/, resolved-parent check, size cap."""
+    d = tmp_path / "docs"
+    d.mkdir()
+    (d / "KB-LANE.md").write_text("# laws\ntransfer twin result\n")
+    (d / "secret.md").write_text("x")
+    (tmp_path / "outside.md").write_text("do not serve")
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    idx = json.loads(asyncio.run(
+        server.mcp.read_resource("trainer://docs")).contents[0].content)
+    assert set(idx["docs"][0]) >= {"doc", "size_kb"}
+    served = asyncio.run(
+        server.mcp.read_resource("trainer://docs/KB-LANE.md")).contents[0]
+    assert "transfer twin" in served.content
+    # traversal: the router itself refuses (NotFoundError), AND the
+    # function-level sandbox must refuse too (never rely on the router:
+    # the guard is the law, the matcher is defense in depth)
+    import pytest as _pt
+    with _pt.raises(Exception):
+        asyncio.run(server.mcp.read_resource("trainer://docs/../outside.md"))
+    leak = server.doc_resource("../outside.md")
+    assert "not a serveable doc" in leak
+    c = asyncio.run(
+        server.mcp.read_resource("trainer://docs/x.sh")).contents[0]
+    assert "not a serveable doc" in c.content
