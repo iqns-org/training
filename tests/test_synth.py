@@ -778,3 +778,51 @@ def test_bench_prefers_stamped_ids(synth, tree, tmp_path, monkeypatch):
     cfg = json.loads((tmp_path / "bench" / "q.json").read_text())
     assert cfg["questions"][0]["id"] == "graph/construction/x--qa#3"
     assert cfg["questions"][0]["bucket"] == "graph-qa"
+
+
+def test_cmd_sample_batched_one_call(tmp_path, monkeypatch, capsys):
+    """BATCH GEN (2026-12-04): k completions ride ONE call (n=k, shared
+    prefill) instead of k round trips; every returned choice is graded
+    and kept independently. Guided mode stays serial (no n)."""
+    import argparse
+    import importlib.machinery as mach
+    import importlib.util
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "synth_batch", str(root / "src" / "synth.py"),
+        loader=mach.SourceFileLoader("synth_batch", str(root / "src" / "synth.py")))
+    synth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synth)
+
+    calls = []
+
+    def fake_http(url, body, timeout=None):
+        calls.append(dict(body))
+        n = body.get("n", 1)
+        return {"choices": [{"message": {"content": "kb:a kb:p kb:b"}}
+                            for _ in range(n)]}
+    rec = {"id": "derived/nl-to-ir/t1", "system": "nl-to-ir", "messages": []}
+    msgs = [{"role": "assistant", "content": "ctx"},
+            {"role": "user", "content": "say it"},
+            {"role": "assistant", "content": "kb:a kb:p kb:b"}]
+    monkeypatch.setattr(synth, "http_json", fake_http)
+    monkeypatch.setattr(synth.check, "expansions", lambda r: [(msgs, None)])
+    monkeypatch.setattr(synth, "grade_completion",
+                        lambda rec, m, e, c: (True, "oracle pass"))
+    monkeypatch.setattr(synth, "TMP", tmp_path)
+    args = argparse.Namespace(url="http://fake/v1", model="m", k=3,
+                              limit=2, temperature=0.8, max_tokens=16,
+                              task=None, out=None, dataset=None,
+                              guided=False)
+    # no roots on board -> empty streams; drive the loop directly with
+    # a scenarios root holding one rec
+    src = tmp_path / "scen"
+    src.mkdir()
+    (src / "t1.json").write_text(__import__("json").dumps(rec))
+    args.out = str(src)
+    assert synth.cmd_sample(args) == 0
+    assert len(calls) == 1 and calls[0]["n"] == 3   # k in ONE call
+    stats = __import__("json").loads(capsys.readouterr().out)
+    assert stats["sampled"] == 3 and stats["kept"] == 3
+    rows = (tmp_path / "rft" / "rft.jsonl").read_text().splitlines()
+    assert len(rows) == 3

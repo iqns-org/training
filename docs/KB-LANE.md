@@ -592,3 +592,87 @@ question is another phrasing family to sample; the next bundle should
 carry 2-3 SURFACE FORMS per fact (the reword tables are a free
 augmenter). Receipts: `corpora/provenance/construction/2026-12-04/
 reword-20261204-198894.json` (raw) + `transfer-reword-20261204.json`.
+
+## 15. The surface augmenter — bundle v4 (2026-12-04)
+
+§14's diagnosis (qa/cf shape-locked, 60% transfer) became machinery: every
+fact ships in 2–3 natural-English SURFACE FORMS beside its template form,
+generated from deterministic tables — no LLM rewording (a table cannot leak
+the answer into the question).
+
+**One table set, two consumers.** `src/surfaces.py` holds the frames that
+built the phase-0 twin; `tools/reword_bench.py` is now a thin shell over it
+and `test_surfaces.py::test_twin_rebuild_byte_identical` pins the twin's
+regeneration (yardstick `3cde6a69…` must reproduce byte-for-byte). The law
+that measures the disease and the law that cures it cannot drift — hand-
+copied tables drifted 14/227 prompts before the mechanical splice from the
+shipped tool (117b013) made transcription error structurally impossible.
+
+**Bundle law: `synth bundle --forms N`** mints variants at every stamped
+site; **`synth augment --domain D`** retrofits existing datasets. Variant
+ids ride the `#seq` slot (`x--qa#497s1` — `split("#")`, `rsplit("--")` and
+tag logic parse it exactly like the base; the twin-era `.s<k>` form still
+folds in `_surface_key`). Invariants, all tested: ctx/gold bytes untouched
+(both split laws keep every form of a fact on the same side; degenerate
+whole-line keys REFUSE augmentation), only frame-covered requests move,
+coverage reported per file — never silent.
+
+**The oracle lesson (live cost, one dead run):** variants were first gated
+on `check.check_record` — which compares the request to the TEMPLATE
+RENDER. A reword fails that equality by construction: 0 of 160,266
+variants shipped. The render oracle is the right gate for repackaging
+(ship), the wrong one for phrasing. The variant contract instead:
+bytes-stable ctx/gold (the gold oracle is a function of those) plus the
+twin-pinned tables — whose field effect §14 MEASURED, same frames, unseen
+facts. `recheck=None` at surface sites, proven in code by
+`test_bundle_variant_recheck_honored`.
+
+**Root provenance law:** `bundle` silently skips absent roots —
+`generate/derived/` is gone; the rebuild authority is
+`corpora/tmp/v3/derived-train/`. Before ANY v4 byte was trusted,
+`bundle --forms 1` against that root reproduced all SEVEN v3b receipt
+shas (2c7af7b6…2933c5ad) — determinism proven against the real lineage,
+not against disk staleness.
+
+**Surface-affinity slice law (`dispatch._stratified_subset`):** rows
+sharing a stem travel as ONE group — independent row ranking diluted the
+cure (at a 9% slice ~77% of touched facts arrive single-form, the exact
+failure v4 exists to kill). Group rank = min member rank (still
+function-of-bytes); pools without variant stamps reduce to the old law
+EXACTLY — v3's own floor tests re-pinned the legacy slices byte-identical.
+
+**Efficient generation (`synth sample`):** the k completions ride ONE
+call (`n=k`, shared prefill — k rows per round trip, not k round trips per
+row), every choice graded independently by the student-side oracle.
+Guided stays serial: AS-BUILT §7's orphan hazard must not multiply.
+
+**v4 bundle** (receipt `corpora/provenance/construction/2026-12-04/
+build-v4-bundle-train.json`): `construction@32dd75a4b9c6767e` — 242,692
+rows = 81,104 bases + **160,266 variants + 1,322 dpo**, zero rejects.
+Coverage per family: xdoc 100% (354/354), qa/cf 99.3%, abstain 97.2%,
+each 97.0%, hops 91.7%. Laws checked against the written files (400-group
+samples): ctx/gold/seam bytes stable, holdout same-side under BOTH laws.
+Slice preview (train pool 248,825 → 22,007, deterministic) and the LIVE
+lane slice (dataset `f24ab879…`, 22,005 rows) agree: **3,644 facts × 3
+forms** travel together, zero partial groups, zero stem collisions.
+
+**v4 run:** `20261204-213806-fb0337`, recipe unchanged (98e1aa7b),
+$0.25/hr — an offer inside the --wait window after preflight refused
+$0.24: the market moved overnight (b0d5aa and 198894 both paid $0.57/hr).
+Operator disclosure: `QTRAIN_RESERVE` lowered 2.00→0.30 in `.env`
+(gitignored) for this cycle — train ~$1.2 + bench + re-twin must fit the
+$2.64 balance; the remote knob stays down-only by law.
+
+**Scaling doctrine (360M → 0.8B → 4B; "data-poor for bigger models?"):**
+the augmenter IS the data answer — 3× effective rows per fact,
+deterministic, free, and base-size agnostic: the SAME bundle drives any
+recipe. Gate for leaving 360M: v4 must hold raw ≥ §13's 45/227 on the
+frozen yardstick AND twin transfer ≥75% (§14 measured 60% at one surface
+per fact — the surfaces are the intervention being tested). Past that,
+0.8B QLoRA (pair-mode fits 48 GB) reuses everything; 4B is qlora recipe
+territory. If transfer stays capped at 3 surfaces, the limit is knowledge
+breadth, not parameters — add PDFs (G7 eval-registration keeps every new
+document honest: train-side facts only, xdoc ceiling rises with the eval
+graph it is graded against), not weights.
+
+Suite: 426 passed, 2 skipped.

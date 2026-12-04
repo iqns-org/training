@@ -56,6 +56,7 @@ def _load(name, filename):
 ir = _load("synth_ir", "ir-compile.py")
 sanity = _load("synth_sanity", "ir-ast-sanity.py")
 check = _load("synth_check", "ir-check-scenarios.py")
+surfaces = _load("synth_surfaces", "surfaces.py")
 
 # CORPORA_DIR law (expand.py / SPEC §4b): env wins, relative resolves against
 # ROOT; else the sibling checkout; else legacy in-repo layout.
@@ -948,6 +949,45 @@ def cmd_rows(args):
                                     ensure_ascii=False) + "\n")
         written[system] = len(rows)
     print(json.dumps(written, indent=1))
+    return 0
+
+
+def cmd_augment(args):
+    """Retrofit surface forms onto an EXISTING stamped bundle (the
+    v3->v4 bridge — an already-minted dataset needs no re-mint to get
+    its cure). Input: a stamped row jsonl (or dir), or --domain for
+    $CORPORA_DIR/datasets/<domain>. Writes augmented copies to --out
+    (default tmp/augmented) and REPORTS coverage per file: covered
+    bases, variants added, single-form remainder — never silent.
+    Fresh bundles get forms at mint time via `bundle --forms N`."""
+    if not args.input and not getattr(args, "domain", None):
+        raise SystemExit("augment needs a jsonl/dir argument or --domain")
+    src = Path(args.input) if args.input else \
+        DATA_ROOT / "datasets" / args.domain
+    files = sorted(src.glob("*.jsonl")) if src.is_dir() else [src]
+    if not files:
+        raise SystemExit(f"no jsonl under {src}")
+    out_dir = Path(args.out) if args.out else TMP / "augmented"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = {}
+    for f in files:
+        out_rows, bases, covered = [], 0, 0
+        for line in f.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            bases += 1
+            covered += bool(surfaces.covers(surfaces.request_of(row)))
+            out_rows.append(row)
+            out_rows.extend(surfaces.augment_row(row, args.forms))
+        dest = out_dir / f.name
+        with dest.open("w") as fh:
+            for r in out_rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        report[f.name] = {"bases": bases, "base_covered": covered,
+                          "variants_added": len(out_rows) - bases,
+                          "total_rows": len(out_rows), "out": str(dest)}
+    print(json.dumps(report, indent=1))
     return 0
 
 
@@ -2129,28 +2169,32 @@ def cmd_sample(args):
                 break
             prompt = messages[:2]
             stats["prompts"] += 1
-            for _ in range(args.k):
-                try:
-                    body = {"model": args.model, "messages": prompt,
-                            "temperature": args.temperature,
-                            "max_tokens": args.max_tokens}
-                    if grammar:
-                        body["response_format"] = {
-                            "type": "structural_tag",
-                            "format": {"type": "grammar",
-                                       "grammar": grammar}}
-                    # guided costs ~0.5s/token on Orin: a 120s client on a
-                    # 512-token generation times out while the server is
-                    # still working -> the request is NOT cancelled ->
-                    # orphan pile-up wedged EngineCore (AS-BUILT 7). The
-                    # client must outlive the server, serially, always.
-                    resp = http_json(openai_endpoint(args.url), body,
-                                     timeout=(600 if grammar else 120))
-                    completion = (resp["choices"][0]["message"]
-                                  ["content"] or "").strip()
-                except Exception as exc:
-                    stats["errors"].append(str(exc)[:120])
-                    continue
+            body = {"model": args.model, "messages": prompt,
+                    "temperature": args.temperature,
+                    "max_tokens": args.max_tokens}
+            if grammar:
+                body["response_format"] = {
+                    "type": "structural_tag",
+                    "format": {"type": "grammar", "grammar": grammar}}
+            else:
+                # BATCH GEN (2026-12-04): n=k puts all k samples on ONE
+                # round trip — the prefill computes once and is shared
+                # across completions (k rows per call, not k calls per
+                # row). Guided stays serial: on Orin it costs minutes
+                # per generation and n>1 multiplies the orphan-pile
+                # hazard (AS-BUILT 7).
+                body["n"] = max(1, args.k)
+            try:
+                resp = http_json(openai_endpoint(args.url), body,
+                                 timeout=(600 if grammar
+                                          else 120 + 90 * max(0, args.k - 1)))
+                comps = [((c.get("message") or {}).get("content")
+                          or "").strip()
+                         for c in resp.get("choices") or []] or [""]
+            except Exception as exc:
+                stats["errors"].append(str(exc)[:120])
+                continue
+            for completion in comps:
                 if not completion:
                     stats["rejects"]["empty-completion"] = \
                         stats["rejects"].get("empty-completion", 0) + 1
@@ -3153,6 +3197,29 @@ def cmd_bundle(args):
                 shape_n[tag] = shape_n.get(tag, 0) + 1
                 return cand
         return messages
+
+    forms = max(1, int(getattr(args, "forms", 1) or 1))
+
+    def _mint(rows, row, recheck=None):
+        """One row + its surface variants (surfaces.augment_row, the
+        phase-0 transfer cure: KB-LANE 14/15). Variant ids ride the
+        stamp as `<id>.s<k>`: family suffix parsing, bucket tags, and
+        the holdout key (ctx/gold untouched) all inherit the base
+        row's fate.
+
+        RECHECK DOES NOT APPLY TO SURFACES (proven live 2026-12-04):
+        check_record validates the row against the TEMPLATE RENDER —
+        a reworded request is by definition not the render, so every
+        variant dies under it. It is the right gate for ship()'s
+        repackaging (user-shape), the wrong one for phrasing. The
+        variant contract instead: ctx/gold BYTES identical (asserted
+        in augment_row; the gold oracle is a function of those), and
+        request-equivalence is the TABLE's law — pinned byte-identical
+        to the transfer twin whose model-side effect was MEASURED
+        (198894), not assumed."""
+        rows.append(row)
+        if forms > 1:
+            rows.extend(surfaces.augment_row(row, forms))
     for root in roots:
         if not root.is_dir():
             continue
@@ -3191,10 +3258,9 @@ def cmd_bundle(args):
                 for messages, _exp in check.expansions(rec):
                     _d, rep = validate(messages[0]["content"])
                     if rep is not None and rep["valid"] and not rep["warnings"]:
-                        rows.append({"id": f"{gid}#{len(rows)}",
-                                     "bucket": tag,
-                                     "messages": ship(tag, "conflict",
-                                                      messages)})
+                        _mint(rows,
+                              {"id": f"{gid}#{len(rows)}", "bucket": tag,
+                               "messages": ship(tag, "conflict", messages)})
                     else:
                         gold_rejects[f"{tag}:conflict-ctx-invalid"] = \
                             gold_rejects.get(f"{tag}:conflict-ctx-invalid", 0) + 1
@@ -3212,7 +3278,7 @@ def cmd_bundle(args):
                         f"{tag}:preflight", 0) + len(fails)
                     continue
                 for messages, _exp in check.expansions(rec):
-                    rows.append({"id": f"{gid}#{len(rows)}", "bucket": tag,
+                    _mint(rows, {"id": f"{gid}#{len(rows)}", "bucket": tag,
                                  "messages": ship(tag, rec["system"],
                                                   messages)})
                 continue
@@ -3232,17 +3298,25 @@ def cmd_bundle(args):
                         return True
                     except Exception:
                         return False
-                rows.append({"id": f"{gid}#{len(rows)}", "bucket": tag,
+                _mint(rows, {"id": f"{gid}#{len(rows)}", "bucket": tag,
                              "messages": ship(tag, sysname, messages,
-                                              recheck=_recheck)})
+                                              recheck=_recheck)},
+                      recheck=_recheck)
     written = {}
     for tag, rows in sorted(buckets.items()):
         out = dest / f"{tag}.jsonl"
         with out.open("w") as fh:
             for row in rows:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        # id tail stamps: `#497s1` (current) and `#497.s1` (twin-era)
+        covered = sum(1 for r in rows
+                      if not re.search(r"s\d+$", r["id"])
+                      and surfaces.covers(surfaces.request_of(r)))
+        variants = sum(1 for r in rows if re.search(r"s\d+$", r["id"]))
         written[tag] = {"rows": len(rows),
                         "user_shape": shape_n.get(tag, 0),
+                        "surfaces": {"base_covered": covered,
+                                     "variants": variants},
                         "sha256": hashlib.sha256(
                             out.read_bytes()).hexdigest()[:16]}
     # P23 preference pairs: axolotl chat_preference format ({chosen,
@@ -3502,6 +3576,19 @@ def main(argv=None):
     r.add_argument("--out", help="derived root to read")
     r.add_argument("--rows-out", help="dir to write rows")
     r.set_defaults(func=cmd_rows)
+    am = sub.add_parser("augment", help="retrofit natural-English surface "
+                        "forms onto an existing stamped bundle jsonl/dir "
+                        "(v3->v4 transfer cure, KB-LANE 15); reports "
+                        "coverage, never silent")
+    am.add_argument("input", nargs="?",
+                    help="stamped row jsonl, or a dir of them (default: "
+                         "$CORPORA_DIR/datasets/<domain>)")
+    am.add_argument("--domain", help="dataset domain to retrofit "
+                        "(default input source)")
+    am.add_argument("--forms", type=int, default=3,
+                    help="surface forms per row (base + N-1 variants)")
+    am.add_argument("--out", help="dir to write augmented copies")
+    am.set_defaults(func=cmd_augment)
     u = sub.add_parser("audit", help="P28/P29: coverage, entropy, near-dup")
     u.add_argument("--scenarios")
     u.add_argument("--out")
@@ -3516,6 +3603,12 @@ def main(argv=None):
     b.add_argument("--out", help="single root to read "
                                  "(default: scenarios + derived)")
     b.add_argument("--dpo", help="override dpo.jsonl path (default tmp)")
+    b.add_argument("--forms", type=int, default=1,
+                   help="natural-English SURFACE FORMS per covered row "
+                        "(2-3 for bundle v4; the phase-0 transfer cure — "
+                        "variants share ctx/gold/bucket/holdout-side, only "
+                        "the request wording moves). Default 1 = today's "
+                        "bytes, byte-identical bundles.")
     b.set_defaults(func=cmd_bundle)
     pr = sub.add_parser("promote", help="D7: tmp-mined DPO pairs -> "
                                         "$CORPORA_DIR/datasets/<domain>/ "

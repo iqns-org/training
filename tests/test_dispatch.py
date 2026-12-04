@@ -1617,3 +1617,68 @@ def test_bench_path_typo_raises_loud_not_falls_back(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(RuntimeError, match="not a file"):
         dispatch._bench_cfg_path()
+
+
+# ------------------------------------------------ surface-affine slice --
+
+
+def _srow(i, fam, suffix=""):
+    return json.dumps({"id": f"g/x--{fam}#{i}{suffix}",
+                       "bucket": f"graph-{fam}",
+                       "messages": [{"role": "user",
+                                     "content": f"c{i}{suffix}"}]})
+
+
+def test_surface_groups_ride_together():
+    rows = []
+    for i in range(200):
+        rows += [_srow(i, "qa"), _srow(i, "qa", ".s1"), _srow(i, "qa", ".s2")]
+    keep = dispatch._stratified_subset(rows, 60)
+    ids = [json.loads(l)["id"] for l in keep]
+    assert len(keep) == 60
+    stem = lambda r: r.rsplit(".s", 1)[0] if ".s" in r else r
+    bases = {stem(i) for i in ids}
+    for b in bases:                       # every touched fact arrives whole
+        assert sorted(i for i in ids if stem(i) == b) == \
+            sorted([b, b + ".s1", b + ".s2"])
+    assert dispatch._stratified_subset(rows, 60) == keep   # deterministic
+
+
+def test_surface_slice_clamps_to_pool_and_keeps_legacy_identity():
+    # legacy pool (no variant stamps at all): the grouped implementation
+    # must reduce to EXACTLY the old law, per family, per rank
+    rows = [_srow(i, "qa") for i in range(100)]
+    rows += [_srow(i, "each") for i in range(100)]
+    keep = dispatch._stratified_subset(rows, 40)
+    fams = {}
+    for i, ln in enumerate(rows):
+        fams.setdefault(json.loads(ln)["bucket"], []).append(i)
+    quota = {f: min(len(v), int(40 * 0.12)) for f, v in fams.items()}
+    left = 40 - sum(quota.values())
+    avail = {f: len(v) - quota[f] for f, v in fams.items()}
+    raw = {f: left * avail[f] / sum(avail.values()) for f in fams}
+    extra = {f: min(avail[f], int(raw[f])) for f in fams}
+    rest = left - sum(extra.values())
+    for f in sorted(fams, key=lambda k: (-(raw[k] - int(raw[k])), k)):
+        if rest <= 0:
+            break
+        if extra[f] < avail[f]:
+            extra[f] += 1
+            rest -= 1
+    want = set()
+    for f, idxs in fams.items():
+        want.update(sorted(idxs, key=lambda i: dispatch._rank(rows[i]))
+                    [:quota[f] + extra[f]])
+    assert {rows[i] for i in want} == set(keep)
+
+
+def test_partial_group_pool_no_orphans():
+    # base row ABSENT from the pool (GC'd), variants present: the group
+    # (whatever it holds) still travels as one unit — never half
+    rows = [_srow(i, "qa", ".s1") for i in range(80)]
+    rows += [_srow(i, "qa", ".s2") for i in range(80)]
+    keep = dispatch._stratified_subset(rows, 30)
+    got = [json.loads(l)["id"] for l in keep]
+    assert len(got) == 30                 # 15 groups x 2 members
+    for g in set(x.rsplit(".s", 1)[0] for x in got):
+        assert sum(1 for x in got if x.rsplit(".s", 1)[0] == g) == 2

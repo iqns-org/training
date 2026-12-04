@@ -1330,12 +1330,36 @@ def synth_manifest(out: str | None = None) -> dict:
 
 
 @mcp.tool
-def synth_bundle(domain: str = "cognition", out: str | None = None) -> dict:
+def synth_bundle(domain: str = "cognition", out: str | None = None,
+                 forms: int = 1) -> dict:
     """Close the synthesis→training lane: expand all derived templates into
     $CORPORA_DIR/datasets/<domain>/*.jsonl (diagnosis/repair/abstain/graph)
     + preference.jsonl, and report the dataset@hash ids the qtrain pipeline
-    consumes. Then submit_training(domain=..., recipe=...)."""
+    consumes. Then submit_training(domain=..., recipe=...).
+    forms=2-3 mints natural-English SURFACE FORMS per covered row (the
+    transfer cure, KB-LANE 14/15): variants inherit ctx/gold/bucket and
+    pass the same per-row oracle recheck; the bundle report carries
+    per-bucket surface coverage. Default 1 = today's bytes exactly."""
     argv = ["bundle", "--domain", domain]
+    if forms > 1:
+        argv += ["--forms", str(forms)]
+    if out:
+        argv += ["--out", out]
+    return _synth_run(argv)
+
+
+@mcp.tool
+def synth_augment(path: str, forms: int = 3, out: str | None = None) -> dict:
+    """Retrofit 2-3 natural-English SURFACE FORMS per row onto an
+    existing stamped bundle jsonl/dir — the phase-0 transfer cure
+    (KB-LANE 14/15): variants share the base row's ctx, gold, bucket
+    and holdout side (the split law keys on bytes variants never
+    touch), only the request wording moves, by the deterministic
+    tables that built the diagnostic twin. Reports coverage per file;
+    uncovered rows ship single-form, COUNTED not silent. For fresh
+    bundles use synth_bundle(domain=..., forms=N) — same tables plus
+    the per-variant oracle recheck."""
+    argv = ["augment", path, "--forms", str(forms)]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)

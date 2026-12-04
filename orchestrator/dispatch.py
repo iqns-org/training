@@ -875,25 +875,53 @@ def _rank(line: str) -> int:
     return int(hashlib.sha256(line.encode()).hexdigest()[:8], 16)
 
 
+def _surface_key(line: str) -> str:
+    """Cluster key for surface variants: the row id minus its trailing
+    `.s<k>` stamp (surfaces.augment_row). Rows without ids key on their
+    own bytes — a singleton, membership still a function of BYTES."""
+    try:
+        rid = json.loads(line).get("id") or ""
+    except Exception:                                   # noqa: BLE001
+        rid = ""
+    if not rid:
+        return "raw:" + hashlib.sha256(line.encode()).hexdigest()
+    # variant stamps: `x--qa#497s1` (augment_row today) and the twin-era
+    # `x--qa#497.s1` both cluster under `x--qa#497`; ids without a #seq
+    # slot keep the legacy .s form only.
+    if "#" in rid:
+        return re.sub(r"(\.s\d+|s\d+)$", "", rid)
+    return re.sub(r"\.s\d+$", "", rid)
+
+
 def _stratified_subset(rows: list[str], subset: int) -> list[str]:
     """Family-floored hash-rank slice. Determinism law unchanged:
     membership is a function of row BYTES, never position. Each family
     is guaranteed min(FAMILY_FLOOR, its whole pool) of the slice; the
     remainder is filled proportionally to leftover pool size (largest-
-    remainder, ties by family name — same bytes, same slice, always)."""
-    fams: dict[str, list[int]] = {}
+    remainder, ties by family name — same bytes, same slice, always).
+
+    SURFACE AFFINITY (bundle v4, 2026-12-04): rows whose ids share a
+    stem — a base plus its `.s<k>` variants from surfaces.augment_row —
+    travel as ONE unit. Independent row ranking scattered the forms
+    (at a 9% slice ~77% of touched facts arrive in a single form —
+    the diversity paid for, diluted away). A group's rank is the
+    minimum member _rank (bytes, deterministic); families with no
+    variants are all-singleton groups and the walk reduces to the
+    exact old law — v3-style pools slice BYTE-IDENTICAL."""
+    fams: dict[str, dict[str, list[int]]] = {}
     for i, ln in enumerate(rows):
-        fams.setdefault(_family(ln) or "_", []).append(i)
+        fams.setdefault(_family(ln) or "_", {}) \
+            .setdefault(_surface_key(ln), []).append(i)
     if list(fams) == ["_"]:                 # no family labels on board
         limit = (subset / len(rows)) * (1 << 32)        # -> uniform law
         return [ln for ln in rows if _rank(ln) < limit]
-    quota = {f: min(len(v), int(subset * FAMILY_FLOOR))
-             for f, v in fams.items()}
+    size = {f: sum(len(g) for g in gs.values()) for f, gs in fams.items()}
+    quota = {f: min(size[f], int(subset * FAMILY_FLOOR)) for f in fams}
     if sum(quota.values()) > subset:       # pathological family count
         scale = subset / sum(quota.values())
         quota = {f: int(q * scale) for f, q in quota.items()}
     left = subset - sum(quota.values())
-    avail = {f: len(v) - quota[f] for f, v in fams.items()}
+    avail = {f: size[f] - quota[f] for f in fams}
     total_avail = sum(avail.values())
     extra = dict.fromkeys(fams, 0)
     if left > 0 and total_avail > 0:
@@ -909,9 +937,17 @@ def _stratified_subset(rows: list[str], subset: int) -> list[str]:
                 extra[f] += 1
                 rest -= 1
     keep: set[int] = set()
-    for f, idxs in fams.items():
-        n = quota[f] + extra[f]
-        keep.update(sorted(idxs, key=lambda i: _rank(rows[i]))[:n])
+    for f, gs in fams.items():
+        target = quota[f] + extra[f]
+        ranked = sorted(gs.values(),
+                        key=lambda g: (min(_rank(rows[i]) for i in g),
+                                       min(g)))
+        taken = 0
+        for g in ranked:
+            if taken >= target:
+                break
+            keep.update(g)          # whole group or none; overshoot <= max
+            taken += len(g)         # group size (<= forms) per family
     return [ln for i, ln in enumerate(rows) if i in keep]
 
 

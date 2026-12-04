@@ -102,7 +102,9 @@ def test_fits_empty_when_nothing_within_ceiling():
     assert ok == [] and best == 7.99    # surfaced to caller as a wait/raise
 
 
-def test_balance_gate_keeps_reserve():
+def test_balance_gate_keeps_reserve(monkeypatch):
+    monkeypatch.setattr(budget, "RESERVE", 2.0)   # pin the law, not the
+    #                                     # operator's .env (QTRAIN_RESERVE)
     assert budget.balance_gate(9.00, 0.375) is None   # plenty above reserve
     assert budget.balance_gate(None, 0.375) is None   # provider won't say
     why = budget.balance_gate(1.50, 0.375)            # < RESERVE(2) + est
