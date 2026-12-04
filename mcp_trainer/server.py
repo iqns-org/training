@@ -24,7 +24,7 @@ from fastmcp import FastMCP
 from orchestrator import dispatch, notify, progress, storage
 from orchestrator.config import ROOT, corpora_dir, load_dotenv, resolve_recipe
 from orchestrator.ledger import Ledger
-from orchestrator.providers import get_provider
+from orchestrator.providers import available_providers, get_provider
 
 from . import __version__
 from .auth import BearerGate
@@ -48,7 +48,12 @@ mcp = FastMCP(
         "synth_graph for P4/P6/P12 rows. READ trainer://laws BEFORE your "
         "first submit — it is the fleet's operational law with run-id "
         "citations (money caps, deadman, holdout, Qwen3.5 traps, pair "
-        "mode, scrub discipline)."),
+        "mode, scrub discipline). BOOTSTRAP: read trainer://state (live "
+        "money/jobs/pods/lane), trainer://capacity (GPU classes), "
+        "trainer://lane (storage pressure) — and the prompts "
+        "(orientation / plan_training / run_pipeline / status_report / "
+        "troubleshooting) walk the full lifecycle from first contact to "
+        "pipeline orchestration."),
 )
 
 LEDGER = "state/ledger.db"
@@ -435,6 +440,130 @@ def versions_resource() -> str:
     """Runtime truth of this surface: banner + pinned laws present."""
     return (f"mcp-trainer {__version__}; laws resource present; "
             "submit_training pair-mode present")
+
+
+# ------------------------------------------------------------ bootstrap ---
+# LIVE STATE SURFACES (2026-12-04): a capable toolset with no readable
+# state is tribal knowledge with a socket on it — an agent (or a human)
+# must be able to ask "what is true right now" in ONE cheap read: money,
+# jobs, pods, lane, clocks. Every component DEGRADES ALONE (a flaky
+# provider note never blanks the whole surface); nothing here writes or
+# launches. The lifecycle PROMPTS at the bottom of this file are the
+# naive-noob -> orchestrator on-ramp over the same data.
+
+def _live_state(skip_network: bool = False) -> dict:
+    """One-call snapshot. skip_network=True is the prompt-path variant:
+    ledger/budget/lane math only, no provider round trips (prompts fetch
+    often; the pod census lives in the resource path)."""
+    led = _led()
+    rows = led.list()
+    open_rows = [r for r in rows if r["state"] in dispatch.OPEN_STATES]
+    out: dict = {"now": time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "runs": {"total": len(rows),
+                          "open": [{"run_id": r["run_id"], "kind": r["kind"],
+                                    "state": r["state"],
+                                    "provider": r["provider"],
+                                    "est_cost": r.get("est_cost")}
+                                   for r in open_rows],
+                          "recent": [{"run_id": r["run_id"],
+                                      "kind": r["kind"], "state": r["state"]}
+                                     for r in rows[-8:]]}}
+    try:
+        from orchestrator import budget as bud
+        out["budget"] = {"cap_total": bud.TOTAL, "reserve": bud.RESERVE,
+                         "margin": bud.MARGIN, "est_version": bud.EST_VERSION,
+                         "open_projected": round(
+                             sum(r.get("est_cost") or 0 for r in open_rows), 2)}
+    except Exception as e:                                # noqa: BLE001
+        out["budget"] = {"error": str(e)[:160]}
+    if not skip_network:
+        try:
+            out["balance_runpod"] = get_provider("runpod").balance()
+        except Exception as e:                            # noqa: BLE001
+            out["balance_runpod"] = f"unreachable: {str(e)[:100]}"
+        pods = {}
+        for name in ("runpod", "local"):
+            try:
+                pods[name] = len(get_provider(name).list_instances())
+            except Exception as e:                        # noqa: BLE001
+                pods[name] = f"unreachable: {str(e)[:100]}"
+        out["pods_live"] = pods
+    try:
+        from orchestrator import hygiene
+        out["lane"] = hygiene.usage()
+    except Exception as e:                                # noqa: BLE001
+        out["lane"] = {"error": str(e)[:160]}
+    try:
+        out["events"] = notify.recent(limit=10)
+    except Exception:                                     # noqa: BLE001
+        out["events"] = []
+    return out
+
+
+@mcp.resource("trainer://state")
+def state_resource() -> str:
+    """THE bootstrap read: live snapshot of money, open/recent runs,
+    provider balance + pod counts, lane capacity pressure, last fleet
+    events. Degrades per-component (unreachable provider = a note, not
+    a blank). Start here after trainer://laws."""
+    return json.dumps(_live_state(), indent=1, default=str)
+
+
+@mcp.resource("trainer://budget")
+def budget_resource() -> str:
+    """Live money face: caps, knobs, balance, open projections, per-kind
+    observed medians (same object as the budget_report tool)."""
+    return json.dumps(budget_report(), indent=1, default=str)
+
+
+@mcp.resource("trainer://capacity")
+def capacity_resource() -> str:
+    """Live compute census per VRAM class (cheapest/hr + count + secure
+    flag) + the provider roster. GPU-agnostic by face: runpod offers are
+    live; local/mock are declared, not priced."""
+    out: dict = {"providers": available_providers(),
+                 "notes": {"local": "$0 docker/K8s Jobs on owned hardware "
+                                    "(cpu stages + small jobs)",
+                           "mock": "test provider — zero side effects"}}
+    try:
+        offers = get_provider("runpod").catalog()
+    except Exception as e:                                # noqa: BLE001
+        out["runpod_offers"] = {"error": str(e)[:200]}
+        return json.dumps(out, indent=1)
+    def klass(v: float) -> str:
+        v = v or 0
+        return ("16GB" if v <= 17 else "24GB" if v <= 26 else
+                "32GB" if v <= 34 else "48GB" if v <= 50 else "big")
+    buckets: dict[str, dict] = {}
+    for o in offers:
+        b = buckets.setdefault(klass(o.vram_gb), {
+            "n": 0, "cheapest_hr": None, "secure_available": False})
+        b["n"] += 1
+        if o.price_hr and (b["cheapest_hr"] is None
+                           or o.price_hr < b["cheapest_hr"]):
+            b["cheapest_hr"] = round(o.price_hr, 3)
+        b["secure_available"] = b["secure_available"] or bool(o.secure)
+    out["runpod_offers"] = dict(sorted(buckets.items()))
+    return json.dumps(out, indent=1)
+
+
+@mcp.resource("trainer://lane")
+def lane_resource() -> str:
+    """Live storage-lane report (read-only face of `qtrain space`):
+    usage vs declared cap + source, headroom verdict, proven-junk plan,
+    datasets/ stale verdicts. Deletions stay behind the lane_hygiene
+    tool / the CLI's --apply — a resource never erases bytes."""
+    from orchestrator import hygiene
+    return json.dumps(hygiene.space(), indent=1, default=str)
+
+
+@mcp.resource("trainer://runs/{run_id}/log")
+def log_resource(run_id: str) -> str:
+    """Training log tail as a subscribable resource (mirrors the
+    job_logs tool, 200 lines)."""
+    r = job_logs(run_id, tail=200)
+    return "\n".join(r.get("lines", [])) if r.get("lines") \
+        else json.dumps(r, default=str)
 
 
 def _lane_get(key: str, provider: str = "runpod") -> bytes | None:
@@ -1357,7 +1486,281 @@ def graphs_list(domain: str | None = None) -> dict:
     return {"graphs": ingest.list_graphs(domain)}
 
 
+# ------------------------------------------------------------- prompts ---
+# The on-ramp (2026-12-04): tools say WHAT, laws say WHAT NOT, prompts
+# say HOW — ordered paths through the surface for each stage of an
+# agent's life here, from "what even is this fleet" to running a full
+# train->merge->bench->ship pipeline with receipts. They embed live
+# state (ledger/budget/lane math — the skip_network flavor: prompts
+# fetch often, pod censuses belong to the resource path) so orientation
+# is never stale boilerplate.
+
+@mcp.prompt
+def orientation() -> str:
+    """First contact with the training fleet: map, live state, and the
+    three moves every agent makes before anything else."""
+    st = _live_state(skip_network=True)
+    bud = st.get("budget", {})
+    opens = st["runs"]["open"]
+    return f"""\
+You are looking at quadra's training control plane (mcp-trainer).
+
+RIGHT NOW: cap $bud_total / open-projected $proj / lane $lane_gb of \
+$lane_cap GB. Open runs: {len(opens)} \
+({', '.join(o['run_id'][-6:] + ':' + o['state'] for o in opens) or 'none'}).
+
+THE MAP:
+- Tools do the work: list_recipes -> recipe_report -> preflight_report ->
+  submit_training / submit_stage -> run_progress / job_status -> verify.
+  Stages chain via from_run: train -> merge -> (awq|fp8) -> serve-bench.
+- Resources are the truth to READ: trainer://laws (the operational law
+  book — every rule cites the run that paid for it), trainer://state
+  (money/jobs/pods/lane now), trainer://capacity (GPU classes + prices),
+  trainer://budget, trainer://lane (storage pressure + stale map),
+  trainer://runs/<id>/progress + /log, trainer://versions.
+- Other prompts walk the lifecycle: plan_training, run_pipeline,
+  status_report, troubleshooting.
+
+NON-NEGOTIABLES before you touch anything:
+1. Read trainer://laws in full. It is not documentation, it is the
+   money-and-safety contract (deadman, holdout, pair memory, window law).
+2. Nothing launches without a budget cap you chose deliberately
+   (max_cost + max_runtime + max_price). Defaults derive from history;
+   overriding them is allowed once you've READ pipeline_report.
+3. Pilot mini=True (or dry=True) before ANY real spend. The dup-pod law
+   makes unchanged re-submits $0 — pilot mistakes are cheap only if you
+   pilot.
+4. Results exist when they are ON DISK: artifacts + manifest + receipt.
+   A running job's optimism is not a result; never narrate numbers
+   before job_status says done and the bytes are harvested.
+5. If your controller/session restarts mid-run, RE-ATTACH with the
+   reconcile tool (it feeds the pod's deadman ping). Watching/reading
+   state without reconcile STARVES the pod — a live job self-kills on
+   silence (~600 s grace) and you pay for a corpse.
+
+Tell me what you're trying to achieve (train a domain? stage a quant?
+bench a model? clear a failure?) and I'll route you through the matching
+prompt or tool chain.
+
+LIVE STATE (ledger/budget/lane, no provider calls):
+{json.dumps(st, indent=1, default=str)}\
+""".replace("$bud_total", str(bud.get("cap_total"))) \
+   .replace("$proj", str(bud.get("open_projected"))) \
+   .replace("$lane_gb", str(st.get("lane", {}).get("used_gb"))) \
+   .replace("$lane_cap", str(st.get("lane", {}).get("cap_gb")))
+
+
+@mcp.prompt
+def plan_training(domain: str = "") -> str:
+    """From zero to a training run, safely: the recipe->guard->preflight->
+    mini->real ladder for a domain, with the live checks between steps."""
+    return f"""\
+Plan a training run on this fleet — one ladder, no skipping:
+
+1. DATA EXISTS? corpora checkout = the authority (list_recipes shows
+   what's trained-able{f' for {domain!r}' if domain else ''}). New corpus?
+   KB lane: ingest_put -> ingest_status -> ingest_pull (ttl@h) ->
+   synth_graph / synth_fuse -> synth_bench / synth_bundle ->
+   prepare-domain via submit's expansion. The bundle's ROW CONTRACT
+   (stamped id+bucket, family floors) is KB-LANE 11 — unstamped corpora
+   fall back to legacy uniform slicing silently; stamp when you can.
+2. CONFIG IS HONEST? recipe_report(recipe[, pair, overrides]) — reads
+   the resolved config, which knobs are priors vs burned refusals, and
+   the exact bypass codes. Then families(base_model) for serving targets.
+3. WHAT WOULD IT COST? preflight_report(kind="train") — fitting cards,
+   price, kill thresholds, budget gate, estimate BASIS (observed-median /
+   static-prior / FALLBACK-30). The estimate must name its basis; if
+   it says FALLBACK-30 for your kind you are guessing — pilot anyway
+   (mini) and let budget_report observe.
+4. CHECK THE MONEY + LANE first: trainer://budget (balance vs cap —
+   concurrent caps gate BEFORE launch) and trainer://lane (pressure gate
+   refuses when free < headroom; the lane also carries other lanes'
+   bytes — prune with lane_hygiene or CLI `qtrain space --apply`).
+5. PILOT: submit_training(mini=True, dry=True) reads the exact payload
+   without billing; then mini=True for real — it validates data shape +
+   template rendering ($0.20-$1.50 class). A tool-calling domain must
+   show template tool-call TOKENS in the preprocess debug before any
+   real run (the prose-ABOUT-tools failure class, in the laws).
+6. SHIP THE REAL RUN with deliberate caps: submit_training(mini=False,
+   max_runtime=<measured x 2>, max_cost, subset? ). subset=N is the
+   cheap slice anchor (stable hash-rank + family floors). Record the
+   run_id.
+7. TEND IT: run_progress polls cheap; wait_for_events long-polls. If
+   THIS process restarts, reconcile the run (see troubleshooting).
+8. PROVE IT: verify(run_id) cross-checks pod-attested bytes vs ledger
+   vs corpora; trend(domain) reads holdout NLL by SPLIT SHA (cross-sha
+   comparison is refused by law, not averaged); eval_history for bench
+   scores.
+
+Laws that bite at this stage: holdout (val_set_size forced 0 — eval is
+post-train, served-bytes), Qwen3.5 lora_target/micro_batch, pair-mode
+memory floors (concurrent 48 GB / sequential 28 — sequential is the
+mode that ships), window belongs to data (mini never trims sequence_len)."""
+
+
+@mcp.prompt
+def run_pipeline(from_run: str = "", domain: str = "") -> str:
+    """Full lifecycle orchestration: train -> merge -> quantize -> bench
+    -> register -> ship, with the gate at each hop and tonight's measured
+    prices/caps. The complex-agent path."""
+    ctx = f"source run: {from_run}" if from_run else \
+          "no source run yet — start at plan_training"
+    return f"""\
+Pipeline doctrine ({ctx}{f', domain {domain}' if domain else ''}):
+
+The chain is STAGES, each its own ledger row + budget gate, chained by
+from_run. Quants are children of the MERGED model, never of a train run
+(QLoRA's 4-bit base is training math, not a product).
+
+train -> merge: submit_stage("merge", from_run=<train>) — needs the base
+model (auto-resolves from the train row's recipe; pass --base only to
+override). Measured: ~$0.05 on 24 GB, minutes. manifest problems must
+be [] before downstream trust.
+merge -> (awq|fp8): submit_stage("awq", <merge>, ...) calibrates on the
+source lineage's dataset (the lineage trace is why leg/from_run exist);
+fp8 similar, kernels need Ada/Hopper (families() is the registry).
+any -> bench: submit_stage("serve-bench", <train-or-merge>) boots ONE
+vLLM pod serving base + the LoRA side-by-side, grades 227 (or your
+synth_bench file) exec questions with the CLOSED-WORLD fixture that
+minted the golds — adapter AND base score on identical bytes, same
+engine, same messages shape as training rows. Tonight's measured shape:
+RTX PRO 4000 Blackwell $0.57/hr, ~72 min wall incl ~4.6 min boot,
+--max-cost 1.50 --max-price 0.60. Card-clean McNemar pairs require the
+SAME card CLASS on BOTH sides of a comparison (receipts record the gpu).
+The bench config swaps via QTRAIN_BENCH_PATH (typo = loud refusal, and
+the staged bench.json sha lands in the row's inputs — verify it).
+bench -> register: only the QUANTIZED/SERVED product benches before
+traffic flips (adapter holdout NLL does NOT certify a quant). Register
+via qtrain register / the models tooling with digests, pin the family.
+register -> ship: artifacts land on the lane + local mirror; evidence:
+evidence_audit() HEADs every artifact-claiming row (ok / RESTORE-FIRST =
+lane lost but local mirror alive, restore NOW / missing = the (ay)
+class — no claim may depend on it). The fleet consumer reads through
+rmcp-models (catalog entry at the deploy digest; licensed-provenance
+weights = egress fleet-only).
+
+Orchestration rules for a long session:
+- One verb owns the watch per run (submit/stage/reconcile). Two watchers
+  court the corpse; a viewer (watch/status) WITHOUT a feeder starves the
+  live one. After a restart: reconcile. Always.
+- Harvest = disk: runs/<id>/artifacts.tar.gz + manifest.json + ledger
+  state done, sha-matched. Numbers come from the extracted artifact.
+- Receipts per hop: the compare/serve JSONs are the memory; keep them
+  in corpora provenance with the yardstick sha + card + cost (the v3
+  night's pattern: serve-<run>.json raw + compare-*.json with McNemar
+  math + per-family tables + lineage).
+- Failure classes you WILL meet (see troubleshooting): lane-pressure,
+  artifact-preflight, budget gate, deadman starvation, finalize_error,
+  dup-pod unchanged (a $0 answer, not a bug)."""
+
+
+@mcp.prompt
+def status_report() -> str:
+    """Interpret fleet state like an operator: every field's meaning,
+    the three truth layers (ledger/heartbeat/manifest), and what counts
+    as done."""
+    st = _live_state(skip_network=True)
+    return f"""\
+Live state (ledger/budget/lane):
+{json.dumps(st, indent=1, default=str)}
+
+The three truth layers, in rising authority:
+1. LEDGER (list_runs / job_status): the controller's book. States:
+   pending -> provisioning -> running -> done|failed|killed. A row can
+   be stale (watcher died); the ledger alone never declares success
+   alone.
+2. HEARTBEAT (runs/<id>/status.json + progress.jsonl on the lane):
+   in-pod truth while running — step/loss/cost ticks. progress.jsonl is
+   the trail; cost there is live billed-dollars.
+3. MANIFEST (runs/<id>/manifest.json, written LAST): terminal truth —
+   artifact sha256s, training exit, problems[]. No manifest = no
+   completion, whatever the pod says. job_status shows it when landed.
+
+Reading state like an operator:
+- provisioning for 15-30 min can be NORMAL (pip installs inside the
+  pod image lane, queue waits); check the lane marks (payload.json +
+  ping + progress.jsonl appearing) before panic. A run with ZERO lane
+  objects and a fresh row = staging-side problem; objects but no ticks
+  = pod-side.
+- A FROZEN cost column or a step that stops advancing while the ledger
+  still says running = the corpse tells (finalize died / pod gone);
+  the janitor heals open rows past their pod deadline, but reconcile
+  is the fast path.
+- budget_report's open_projected vs balance: the gate refuses BEFORE
+  launch when projection+reserve can't cover; soft-kill watches during.
+- Lane pressure lives in trainer://lane (used/cap/headroom + stale
+  verdicts). The pre-pod gate refuses when free < headroom; the probe
+  refuses hard-full. Both name the fix.
+- "done" is: manifest on lane + artifacts harvested + sha verified +
+  row terminal. Anything earlier is optimism (see the laws' receipts
+  section — and tonight's standing lesson: never narrate numbers
+  before the bytes)."""
+
+
+@mcp.prompt
+def troubleshooting(run_id: str = "") -> str:
+    """Failure taxonomy with the named fix for each class — read this
+    BEFORE improvising; every class below has burned money already."""
+    live = ""
+    if run_id:
+        try:
+            live = "\nLIVE for that run:\n" + json.dumps(job_status(run_id),
+                                                          indent=1,
+                                                          default=str)
+        except Exception as e:                            # noqa: BLE001
+            live = f"\n(job_status unreachable: {e})"
+    return f"""\
+Refusal / failure taxonomy — each row: signature -> meaning -> fix.
+{live or ''}
+- refused:"lane-quota" (pre-pod): volume write probe failed — lane is
+  FULL. Fix: lane_hygiene tool or `qtrain space --apply`, or grow the
+  volume, then resubmit.
+- refused:"lane-pressure": fits NOW but not the run's artifacts at the
+  END (free < QTRAIN_LANE_HEADROOM_GB). Fix: same prune, or
+  QTRAIN_VOLUME_GB is stale vs the dashboard — the refusal quotes the
+  declared cap.
+- refused:"artifact-preflight": the stage's from-run artifacts.tar.gz is
+  not on the lane. Booting a pod to fetch nothing = the full-runtime
+  burn (07bea4). Fix: point from_run at a run whose bytes exist
+  (evidence_audit shows the class), or rebuild the hop.
+- refused: config-guard / "window_starved" / batch>1 on qwen3.5: burned
+  footguns, each cites its run. Fix the config, or proceed KNOWINGLY:
+  force_guards=["<code>"] records the bypass on the row.
+- refused: budget gate (estimate vs balance-reserve): waiting beats
+  overbuying. Fix: cheaper card class (preflight lists fits), shorter
+  max_runtime, or top up.
+- status "unchanged" + prior_run: the DUP-POD law — identical
+  dataset-sha x configs already DONE with artifacts on hand. That is a
+  $0 SUCCESS, not a bug. retrain=True to re-roll deliberately.
+- watch verb after a restart: qtrain watch (and read-only polling) never
+  writes runs/<id>/ping; the pod's deadman self-kills healthy work ~600
+  s into silence. The re-attach verb is reconcile (feeds the ping).
+  Symptom of the mistake: fresh progress then nothing; frozen cost.
+- manifest missing but row terminal/failed: read runs/<id>/status.json
+  — a finalize_error stamp means the agent DIED POST-work (the disk/
+  upload class, e0ecdf), not that training failed. The work may be
+  resumable from the lane; the fast-fail watch raises one tick after the
+  stamp.
+- EDQUOT / 403 on any lane write: the RunPod volume is quota-full (S3
+  face) — NOT the workstation's disk. Prune the lane.
+- pod "running" but nothing on the lane + no ping: pre-agent death
+  (image/boot failure). logs on the provider; the row will time out at
+  max_runtime — reconcile or janitor closes it.
+- OOM at step 0 (pair): memory is the constraint — concurrent pair
+  needs 48 GB, sequential 28+ (micro_batch 1 is a kernel law too).
+  pair_mode="sequential" is the mode that ships.
+- revived pod re-billing after a restart: RunPod revives exited
+  containers; the agent IDLES when a terminal manifest is on the lane,
+  and the deadman route ends in a real kill (r2 law: exit != stop).
+  If in doubt: doctor() finds orphans, reap_pods (dry first) reaps them.
+- result looks impossible (base scores 0 while you expect 30%?): check
+  the SCORER's view of the bytes before blaming the model — tonight's
+  1/227 was a grammar-shape collapse, and yardstick/gold mismatches
+  announce themselves as silence. Read the rows, not the headline."""
+
+
 # ------------------------------------------------------------------ serve
+
 
 def build_app():
     app = mcp.http_app(path="/mcp")

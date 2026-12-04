@@ -552,3 +552,43 @@ serve-20261204-b0d5aa.json` (raw pod output, artifact sha `a09b296e…`) +
 $0.69 / 72.4 min wall (boot 275 s included). Ship target: merged model
 `nano0:/home/me/models/construction-360m-v3` — QA desk consumes via
 rmcp-models catalog; egress fleet-only (licensed-standards weights).
+
+## 14. Phase 0 — the phrasing transfer twin (198894, 2026-12-04)
+
+§13's 45/227 measured the model in the dialect WE mint. The honest
+question was transfer, so `training/tools/reword_bench.py` built a
+twin yardstick — same 227 ids/ctx/golds, prompts rewritten to natural
+English by deterministic tables (sha256(id) rotation; no LLM touched
+a question, so no reword can leak an answer; coverage-or-death: all
+227 matched or the tool exits 1). The stage seam `QTRAIN_BENCH_PATH`
+ships the twin (typo = loud refusal pre-row; staged sha `3cde6a69…`
+verified in the inputs ledger — the override is receipt-visible).
+
+Result (same adapter 9133d2, same card class, 69.9 min, $0.71):
+
+| family         | original | reworded | transfer |
+|----------------|----------|----------|----------|
+| abstain        | 15/40    | **18/40**| 120%     |
+| counterfactual | 14/40    | 4/40     | 29%      |
+| graph-qa       | 14/40    | 5/40     | 36%      |
+| graph-each     | 1/40     | 0/40     | —        |
+| graph-hops     | 1/40     | 0/40     | —        |
+| graph-xdoc     | 0/27     | 0/27     | —        |
+| **TOTAL**      | **45**   | **27**   | **60%**  |
+
+McNemar reword-vs-original: **15 gains : 33 losses, p=0.013**. The
+shape of that split is the finding: (a) 15 questions pass ONLY in
+natural English — the knowledge is not purely template-locked;
+(b) factual families (qa/cf) are the brittle ones — the model learned
+question-SHAPE→answer-IR associations next to the facts; (c) abstain
+IMPROVES reworded (15→18) — refusal keys on "not derivable", not on
+phrasing, so honesty is the robust skill; (d) each/hops/xdoc are at
+floor both ways — not phrasing problems, dose/capability problems.
+
+60% sits between §13's cliff and robustness. Consequences: phase 1
+(field questions) proceeds — 27/227 cold in non-template English is
+already above the floor that made v2 meaningless, and each field
+question is another phrasing family to sample; the next bundle should
+carry 2-3 SURFACE FORMS per fact (the reword tables are a free
+augmenter). Receipts: `corpora/provenance/construction/2026-12-04/
+reword-20261204-198894.json` (raw) + `transfer-reword-20261204.json`.

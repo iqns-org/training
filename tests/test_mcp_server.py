@@ -306,3 +306,108 @@ def test_synth_closeout_tools(tmp_path):
     assert mg["merge_method"] == "dare_ties" and len(mg["models"]) == 3
 
 
+
+
+# ------------------------------------------------- bootstrap surfaces ---
+# (2026-12-04) an agent must be able to orient WITHOUT tribal knowledge:
+# prompts are the on-ramp, resources the live state. These tests pin the
+# surface exists, renders live, and degrades instead of crashing.
+
+
+BOOTSTRAP_PROMPTS = {"orientation", "plan_training", "run_pipeline",
+                     "status_report", "troubleshooting"}
+BOOTSTRAP_RESOURCES = {"trainer://state", "trainer://budget",
+                       "trainer://capacity", "trainer://lane",
+                       "trainer://laws", "trainer://versions"}
+
+
+def _isolate(tmp_path, monkeypatch):
+    """No real ledger, no real lane, no real provider in these tests."""
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server.storage, "vol_list", lambda p: [])
+    monkeypatch.setattr(server.storage, "vol_list_dated", lambda p: [])
+    monkeypatch.setattr(server.storage, "vol_get", lambda k: None)
+
+    def boom(name, **kw):
+        raise RuntimeError(f"network forbidden: {name}")
+    monkeypatch.setattr(server, "get_provider", boom)
+
+
+def test_bootstrap_prompts_and_resources_registered(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    names = {p.name for p in asyncio.run(server.mcp.list_prompts())}
+    assert BOOTSTRAP_PROMPTS <= names
+    uris = {str(r.uri) for r in
+            asyncio.run(server.mcp.list_resources())}
+    assert BOOTSTRAP_RESOURCES <= uris
+    tmpls = {str(getattr(t, "uriTemplate", None)
+                  or getattr(t, "uri_template", t))
+             for t in asyncio.run(server.mcp.list_resource_templates())}
+    assert "trainer://runs/{run_id}/progress" in tmpls
+    assert "trainer://runs/{run_id}/log" in tmpls
+
+
+def test_state_resource_live_and_degrades_never_blanks(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)          # get_provider raises => notes
+    c = asyncio.run(server.mcp.read_resource("trainer://state")).contents[0]
+    d = json.loads(c.content if hasattr(c, "content") else c.text)
+    assert {"runs", "budget", "lane", "events", "now",
+            "pods_live", "balance_runpod"} <= set(d)
+    # the degradation law: unreachable is a NOTE, the rest still renders
+    assert "unreachable" in str(d["pods_live"]["runpod"])
+    assert "unreachable" in str(d["balance_runpod"])
+    assert d["runs"]["total"] == 0 and isinstance(d["budget"], dict)
+
+
+def test_capacity_resource_buckets_offers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+
+    class Fake:
+        def catalog(self, gpus=None, tier=None):
+            return [SimpleNamespace(vram_gb=24, price_hr=0.26, secure=True),
+                    SimpleNamespace(vram_gb=25, price_hr=0.31, secure=False),
+                    SimpleNamespace(vram_gb=48, price_hr=0.69, secure=True),
+                    SimpleNamespace(vram_gb=8, price_hr=0.10, secure=False)]
+
+    monkeypatch.setattr(server, "get_provider", lambda n, **k: Fake())
+    c = asyncio.run(server.mcp.read_resource("trainer://capacity")).contents[0]
+    d = json.loads(c.content if hasattr(c, "content") else c.text)
+    o = d["runpod_offers"]
+    assert o["24GB"] == {"n": 2, "cheapest_hr": 0.26,
+                         "secure_available": True}
+    assert "16GB" in o and "48GB" in o and "providers" in d
+
+
+def test_lane_resource_is_report_only(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+
+    def no_del(k):
+        raise AssertionError("the LANE RESOURCE NEVER DELETES")
+    monkeypatch.setattr(server.storage, "vol_del", no_del)
+    from orchestrator import hygiene
+    monkeypatch.setattr(hygiene, "Ledger",
+                        lambda *a, **k: type("E", (), {"list": lambda s: []})())
+    c = asyncio.run(server.mcp.read_resource("trainer://lane")).contents[0]
+    d = json.loads(c.content if hasattr(c, "content") else c.text)
+    assert d["apply"] is False and d["junk_deleted"] == []
+    assert d["datasets_deleted"] == [] and "stale_datasets" in d
+
+
+def test_prompts_carry_the_laws_not_boilerplate(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+
+    def render(name, args=None):
+        r = asyncio.run(server.mcp.render_prompt(name, args or {}))
+        m = r.messages[0]
+        return getattr(getattr(m, "content", m), "text", None) or m.content
+
+    o = render("orientation")
+    assert "trainer://laws" in o and "reconcile" in o and "RIGHT NOW" in o
+    t = render("troubleshooting")
+    for sig in ("lane-pressure", "lane-quota", "artifact-preflight",
+                "EDQUOT", "unchanged", "reconcile", "revive"):
+        assert sig in t, f"troubleshooting lost the {sig} class"
+    p = render("run_pipeline")
+    assert "QTRAIN_BENCH_PATH" in p and "from_run" in p \
+        and "evidence_audit" in p
