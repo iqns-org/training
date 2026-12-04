@@ -2292,7 +2292,21 @@ def _bench_cfg_path():
     """Construction-lane bench config, NEW-HOME-FIRST (2026-12-03
     restructure: authored eval is authority and lives in
     corpora/bench/; the training tmp path is a migration fallback,
-    last-looked-for, never authoritative). None = no bench to ship."""
+    last-looked-for, never authoritative). None = no bench to ship.
+
+    QTRAIN_BENCH_PATH overrides wholesale (phase-0 reword twin,
+    2026-12-04): an explicit config pointing at NOTHING must fail LOUD —
+    a silent fallback to the default bench would grade the wrong yard-
+    stick under the wrong receipt, and a silent None would downgrade
+    the run to legacy probes with a happy-looking manifest."""
+    ov = (os.environ.get("QTRAIN_BENCH_PATH") or "").strip()
+    if ov:
+        p = Path(ov)
+        if not p.is_file():
+            raise RuntimeError(f"QTRAIN_BENCH_PATH={ov!r} is not a file — "
+                               "fix the path (a typo must not silently "
+                               "swap or drop the bench)")
+        return p
     for cand in (corpora_dir() / "bench" / "construction.json",
                  ROOT / "tmp" / "kb-bench" / "construction.json"):
         if cand.is_file():

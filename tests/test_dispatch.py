@@ -1597,3 +1597,23 @@ def test_untagged_slice_is_byte_identical_uniform_law():
             if int(_h.sha256(ln.encode()).hexdigest()[:8], 16) < limit]
     got = dispatch._stratified_subset(rows, 40)
     assert got == want and 20 <= len(want) <= 70
+
+
+# ------------------------------------------------- bench override seam --
+
+
+def test_bench_path_override_resolves(tmp_path, monkeypatch):
+    f = tmp_path / "construction-reword.json"
+    f.write_text('{"questions": []}')
+    monkeypatch.setenv("QTRAIN_BENCH_PATH", str(f))
+    assert dispatch._bench_cfg_path() == f
+
+
+def test_bench_path_typo_raises_loud_not_falls_back(tmp_path, monkeypatch):
+    """The silent-downgrade class: an override that misses must NOT
+    return the default bench (wrong yardstick under the wrong receipt)
+    and must NOT return None (legacy probes with a happy manifest)."""
+    monkeypatch.setenv("QTRAIN_BENCH_PATH", str(tmp_path / "gone.json"))
+    import pytest
+    with pytest.raises(RuntimeError, match="not a file"):
+        dispatch._bench_cfg_path()
