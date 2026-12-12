@@ -389,12 +389,6 @@ def cmd_evidence(args):
                      else 1)
 
 
-
-    res = hygiene.sweep(bad_shas=set(args.bad_sha or ()),
-                        apply=args.apply)
-    _print(res)
-
-
 def cmd_defaults(args):
     """Every declared stage/budget default (assumption-audit surface):
     gate contracts, declared min_vram + PRIOR labels, estimate basis,

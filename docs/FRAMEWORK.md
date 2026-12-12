@@ -232,6 +232,7 @@ synth.derive(codes,systems,…)       synth.abstain(…)      synth.graph(ttl_pa
 synth.equiv() — P5 mining           synth.conflict(a,b) — P19 mining                          [SHIPPED]
 synth.gbnf() — R3 grammar export    synth.sample(url,k,…) — R4 student RFT                    [SHIPPED]
 synth.grade(jsonl) — R7 reward fct   synth.gaps(bench) — P7 propose step                       [SHIPPED]
+synth.distill(prompts,teacher,k) — P9/P22/P23 rejection-sampled student + DPO couples          [SHIPPED]
 synth.merge(base,adapters) — R6 cfg  synth.mix(sources,rows,seed,name) — R5 grid prim          [SHIPPED]
 synth.manifest() → derived@h        synth.audit()         synth.bundle(domain) → <domain>@h  [SHIPPED]
 synth.status(job) — background jobs [SHIPPED]

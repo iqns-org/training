@@ -1209,6 +1209,41 @@ def _synth_run(argv: list[str]) -> dict:
         return {"raw": out[:2000]}
 
 
+_DISTILL = None
+
+
+def _distill():
+    """Lazy-load corpora/tools/distill.py (teacher→student rejection
+    sampling distillation, FRAMEWORK P9/P22/P23). Zero LLM-as-judge — the
+    fleet bench-check grammar is the oracle."""
+    global _DISTILL
+    if _DISTILL is None:
+        import importlib.machinery
+        import importlib.util
+        path = corpora_dir() / "tools" / "distill.py"
+        spec = importlib.util.spec_from_file_location(
+            "distill", str(path),
+            loader=importlib.machinery.SourceFileLoader("distill", str(path)))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _DISTILL = mod
+    return _DISTILL
+
+
+def _distill_run(argv: list[str]) -> dict:
+    """Drive distill.main() and return its JSON report (stdout contract)."""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        _distill().main(argv)
+    out = buf.getvalue().strip()
+    try:
+        return json.loads(out)
+    except Exception:                                    # noqa: BLE001
+        return {"raw": out[:2000]}
+
+
 @mcp.tool
 def synth_derive(codes: list[str] | None = None, systems: list[str] | None = None,
                  per_code: int = 4, limit: int = 0, background: bool = True,
@@ -1331,7 +1366,7 @@ def synth_manifest(out: str | None = None) -> dict:
 
 @mcp.tool
 def synth_bundle(domain: str = "cognition", out: str | None = None,
-                 forms: int = 1) -> dict:
+                 forms: int = 1, distill_run: str | None = None) -> dict:
     """Close the synthesis→training lane: expand all derived templates into
     $CORPORA_DIR/datasets/<domain>/*.jsonl (diagnosis/repair/abstain/graph)
     + preference.jsonl, and report the dataset@hash ids the qtrain pipeline
@@ -1339,13 +1374,43 @@ def synth_bundle(domain: str = "cognition", out: str | None = None,
     forms=2-3 mints natural-English SURFACE FORMS per covered row (the
     transfer cure, KB-LANE 14/15): variants inherit ctx/gold/bucket and
     pass the same per-row oracle recheck; the bundle report carries
-    per-bucket surface coverage. Default 1 = today's bytes exactly."""
+    per-bucket surface coverage. Default 1 = today's bytes exactly.
+    distill_run: optional path to a synth_distill run dir (under
+    generate/derived/distill/). When given, its students.jsonl + manifest
+    are read and reported as a distillation slice alongside the bundle, so
+    teacher→student rejection-sampled rows can be stamped and submitted as
+    a separate domain slice via prepare-domain + submit_training."""
     argv = ["bundle", "--domain", domain]
     if forms > 1:
         argv += ["--forms", str(forms)]
     if out:
         argv += ["--out", out]
-    return _synth_run(argv)
+    report = _synth_run(argv)
+    if distill_run:
+        d = Path(distill_run)
+        manifest_path = d / "manifest.json"
+        students_path = d / "students.jsonl"
+        distill_info = {"run": distill_run, "found": False}
+        if manifest_path.is_file():
+            try:
+                m = json.loads(manifest_path.read_text())
+                distill_info.update({
+                    "found": True,
+                    "run_id": m.get("run_id"),
+                    "corpus_id": m.get("corpus_id"),
+                    "students": m.get("students"),
+                    "preferences": m.get("preferences"),
+                    "pass_rate": m.get("stats", {}).get("pass_rate"),
+                    "gate": m.get("gate", {}).get("decision"),
+                })
+            except (ValueError, OSError):
+                distill_info["error"] = f"unreadable manifest: {manifest_path}"
+        n_students = 0
+        if students_path.is_file():
+            n_students = sum(1 for _ in students_path.open() if _.strip())
+        distill_info["students_on_disk"] = n_students
+        report["distill"] = distill_info
+    return report
 
 
 @mcp.tool
@@ -1409,6 +1474,52 @@ def synth_grade(path: str, out: str | None = None) -> dict:
     if out:
         argv += ["--out", out]
     return _synth_run(argv)
+
+
+@mcp.tool
+def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
+                  teacher_key: str | None = None,
+                  checks: str = "none", k: int = 8,
+                  temperature: float = 0.8, max_tokens: int = 512,
+                  seed: int = 7, min_pass_rate: float = 0.8,
+                  out: str | None = None,
+                  background: bool = False) -> dict:
+    """P9/P22 teacher→student rejection-sampling distillation: for each
+    prompt, sample k teacher completions, keep only the oracle-passing
+    (bench-check-grammar R13) ones as student SFT rows, and emit
+    (best-pass, best-fail) DPO preference pairs. Curriculum gate: tier
+    N+1 advances only on tier N pass-rate >= min_pass_rate.
+
+    prompts: path to JSONL {id, text, checks?} rows (or '-' for stdin).
+    teacher_key defaults to env GROQ_API_KEY. out defaults to
+    generate/derived/distill under $CORPORA_DIR. Returns the run report
+    incl. pass_rate and the gate decision (advance/hold/regenerate)."""
+    argv = ["distill", prompts, "--teacher-url", teacher_url,
+            "--teacher-model", teacher_model, "--k", str(k),
+            "--temperature", str(temperature),
+            "--max-tokens", str(max_tokens), "--seed", str(seed),
+            "--min-pass-rate", str(min_pass_rate),
+            "--checks", checks]
+    if teacher_key:
+        argv += ["--teacher-key", teacher_key]
+    if out:
+        argv += ["--out", out]
+    if background:
+        job = f"synth-distill-{int(time.time()) % 100000:05d}"
+
+        def _bg() -> None:
+            try:
+                _SYNTH_JOBS[job] = {"state": "done",
+                                    "stats": _distill_run(argv)}
+            except Exception as e:                           # noqa: BLE001
+                _SYNTH_JOBS[job] = {"state": "error",
+                                    "error": str(e)[:400]}
+
+        _SYNTH_JOBS[job] = {"state": "running", "argv": argv}
+        threading.Thread(target=_bg, daemon=True, name=job).start()
+        return {"job": job, "state": "running",
+                "note": "poll synth_status(job)"}
+    return _distill_run(argv)
 
 
 @mcp.tool

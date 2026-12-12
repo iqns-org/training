@@ -2302,3 +2302,25 @@ is documented in `docs/UI.md`.
   existed in git; the Makefile uses the .venv console script; the
   real numbers are above). The audit tool, not the narration, is the
   record.
+- 2026-12-13 — teacher→student distillation on the MCP plane + boundary
+  cleanup. `synth_distill` (mcp_trainer/server.py) wraps
+  `corpora/tools/distill.py` — the FRAMEWORK P9/P22/P23 engine: teacher
+  samples k candidates per prompt, the R13 bench-check grammar is the
+  oracle (contains/regex/one_of/json/none/not/rate — zero LLM-as-judge),
+  only passing rows become student SFT material, (best-pass, best-fail)
+  ctx-identical couples become DPO pairs, and the curriculum gate
+  (advance/hold/regenerate at --min-pass-rate) is the tier ratchet.
+  `synth_bundle` grew a `distill_run` param so distill receipts (manifest
+  + students.jsonl counts) report alongside the bundle — distillation
+  rows can be stamped and submitted as a separate slice. Live proof: the
+  simple probe (`Say hello world`, check none, k=2) returned pass_rate
+  1.0 / gate=advance against openai/gpt-oss-20b; the strict FUSE prompts
+  returned 0.0 → gate=regenerate — the oracle refusing shape-locked
+  requests is the mechanism working, not breaking. Tests:
+  corpora/tools/test_distill.py 5/5 (grammar, rejection, DPO coupling,
+  gate, manifest). Also this pass: `qtrain cli.py` lost the unreachable
+  `hygiene.sweep` block orphaned under cmd_evidence's SystemExit (dead
+  code since the evidence command landed); `tools/bench_lanes.py` (the
+  multi-lane served-model bench with trim/context-scoping experiments,
+  McNemar-style flip counts) was untracked and is now versioned — it
+  shipped before its receipt.
