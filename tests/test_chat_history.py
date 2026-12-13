@@ -44,6 +44,28 @@ sys.modules.setdefault("uvicorn", fake_uvicorn)
 
 from src.serve_llm import build_chat_messages, format_chatml, normalize_chat_messages
 
+# The fakes above exist ONLY so `src.serve_llm` imports without the heavy
+# stack (torch/peft/transformers/fastapi/pydantic/uvicorn). Leaving them in
+# sys.modules poisons every LATER test module in the session: the 2026-12-13
+# full-suite collection died in test_merge.py because safetensors.torch
+# imported the FAKE torch and hit `AttributeError: module 'torch' has no
+# attribute 'int64'`. serve_llm holds its own references after import (the
+# three functions under test are pure — no call-time torch), so removing
+# the fakes here is safe for THIS module; later imports see the real
+# environment (or an honest ImportError, which is the correct signal).
+_FAKE_MODULES = {
+    "torch": fake_torch,
+    "peft": fake_peft,
+    "transformers": fake_transformers,
+    "fastapi": fake_fastapi,
+    "fastapi.responses": fake_fastapi_responses,
+    "pydantic": fake_pydantic,
+    "uvicorn": fake_uvicorn,
+}
+for _name, _fake in _FAKE_MODULES.items():
+    if sys.modules.get(_name) is _fake:
+        del sys.modules[_name]
+
 
 def test_build_chat_messages_keeps_history_and_appends_new_prompt():
     history = [
