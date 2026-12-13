@@ -1483,23 +1483,28 @@ def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
                   temperature: float = 0.8, max_tokens: int = 512,
                   seed: int = 7, min_pass_rate: float = 0.8,
                   out: str | None = None,
-                  background: bool = False) -> dict:
-    """P9/P22 teacher→student rejection-sampling distillation: for each
-    prompt, sample k teacher completions, keep only the oracle-passing
-    (bench-check-grammar R13) ones as student SFT rows, and emit
-    (best-pass, best-fail) DPO preference pairs. Curriculum gate: tier
-    N+1 advances only on tier N pass-rate >= min_pass_rate.
+                  background: bool = False,
+                  kd: bool = False,
+                  kd_temperature: float = 1.0) -> dict:
+    """P9/P22 teacher→student distillation: rejection sampling (default)
+    or KD soft-target (--kd). For each prompt, sample k teacher
+    completions; rejection sampling keeps oracle-passers only, KD weights
+    all candidates by softmax(soft_score / kd_temperature). Returns the
+    run report incl. pass_rate / mean_soft_score and gate decision.
 
     prompts: path to JSONL {id, text, checks?} rows (or '-' for stdin).
+    kd: use KD soft-target distillation instead of rejection sampling.
+    kd_temperature: KD softmax temperature (lower = sharper weights).
     teacher_key defaults to env GROQ_API_KEY. out defaults to
-    generate/derived/distill under $CORPORA_DIR. Returns the run report
-    incl. pass_rate and the gate decision (advance/hold/regenerate)."""
+    generate/derived/distill under $CORPORA_DIR."""
     argv = ["distill", prompts, "--teacher-url", teacher_url,
             "--teacher-model", teacher_model, "--k", str(k),
             "--temperature", str(temperature),
             "--max-tokens", str(max_tokens), "--seed", str(seed),
             "--min-pass-rate", str(min_pass_rate),
             "--checks", checks]
+    if kd:
+        argv += ["--kd", "--kd-temperature", str(kd_temperature)]
     if teacher_key:
         argv += ["--teacher-key", teacher_key]
     if out:
