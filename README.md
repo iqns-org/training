@@ -53,7 +53,7 @@ is automated, and every claim it makes can be proven with a receipt.
 
 ## Where everything lives
 
-- **This repo** (`quadra/training`): the machinery only — no lessons, no
+- **This repo** (`quadra/model-trainer`): the machinery only — no lessons, no
   personal data, no secrets. Safe to read anywhere.
 - **`quadra/corpora`**: the teaching material itself (the personality's
   memories, the test questions, the recipes). The domain truth.

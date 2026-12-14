@@ -20,7 +20,7 @@ and snippet below was produced by the commands shown). Companions:
 
 ## 1. Quickstart — the whole loop, real output
 
-From `quadra/training` (needs `.venv`, sibling/`$CORPORA_DIR` corpora):
+From `quadra/model-trainer` (needs `.venv`, sibling/`$CORPORA_DIR` corpora):
 
 ```bash
 bin/synth derive --per-code 4     # mutate every valid IR program
@@ -69,7 +69,7 @@ That filter is what makes the loop safe to run without a human per row.
 ### 2.1 What lives where (the boundary law, §4b)
 
 ```
-quadra/corpora (private git)              quadra/training
+quadra/corpora (private git)              quadra/model-trainer
   datasets/queer/**.jsonl    curated        src/synth.py       the engine
   datasets/construction/     curated        bin/synth          CLI wrapper
   datasets/cognition/        BUNDLED ✱      src/ir-compile.py  parser (oracle)

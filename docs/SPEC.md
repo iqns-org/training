@@ -1,4 +1,4 @@
-# quadra/training — System Spec
+# quadra/model-trainer — System Spec
 
 ## 0. Features (current-law index — terse; depth lives at the pointers)
 

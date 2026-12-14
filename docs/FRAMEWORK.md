@@ -2,7 +2,7 @@
 
 Status: **DRAFT v1** (2026-11-25). Companion to `SPEC.md` (§4b corpus boundary
 holds) and to `rmcp/docs/RMCP_SPEC.md`. Focus repo: `quadra/corpora`;
-machinery: `quadra/training` + `rmcp-extract` + `mcp_trainer`.
+machinery: `quadra/model-trainer` + `rmcp-extract` + `mcp_trainer`.
 
 ## 0. The one idea
 
