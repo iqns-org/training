@@ -1,4 +1,4 @@
-name: mcp-trainer-image
+name: mcp-model-trainer-image
 
 # Cost policy (SPEC §8): builds fire on m-v* release tags ONLY. arm64-only
 # (fleet is the pi node; QEMU emulation is fine for this pure-python image).
@@ -12,7 +12,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: mcp-trainer-image
+  group: mcp-model-trainer-image
   cancel-in-progress: false
 
 jobs:
@@ -41,12 +41,12 @@ jobs:
           platforms: linux/arm64
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/mcp-trainer:${{ github.ref_name }}
-            ghcr.io/${{ github.repository_owner }}/mcp-trainer:latest
+            ghcr.io/${{ github.repository_owner }}/mcp-model-trainer:${{ github.ref_name }}
+            ghcr.io/${{ github.repository_owner }}/mcp-model-trainer:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Pin string
         run: |
           echo "Deploy with:" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "    ghcr.io/${GITHUB_REPOSITORY_OWNER}/mcp-trainer@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "    ghcr.io/${GITHUB_REPOSITORY_OWNER}/mcp-model-trainer@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
