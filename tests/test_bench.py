@@ -326,3 +326,88 @@ def test_compare_legacy_receipts_without_gpu_pass():
     a, b = _rcpt("", ["PASS", "FAIL"]), _rcpt("", ["PASS", "FAIL"])
     out = bench.compare_receipts(a, b)
     assert out["overall"]["a_pass"] == 1
+
+
+# --- Runtime fingerprint (RUNTIMES §5A, docs/RUNTIMES.md): the engine IS
+# the truth, so the engine identity must ride the rows — without the
+# fingerprint, cross-runtime numbers silently mix (the one failure mode
+# the doc exists to prevent). The card law (2026-12-02) is the precedent:
+# a mismatch refuses unless explicitly allowed; absence passes with
+# disclosure, never silently, never a block.
+
+def _models_payload(model_id="vllm-qwen3", owned="vllm"):
+    entry = {"id": model_id, "object": "model", "created": 1_700_000_000,
+             "owned_by": owned, "root": model_id}
+    return {"object": "list", "data": [entry]}
+
+
+def test_discover_captures_runtime_fingerprint(monkeypatch):
+    monkeypatch.setattr(bench, "_req", lambda url, **kw: _models_payload())
+    t1 = bench.discover(["http://host:8000"])
+    t2 = bench.discover(["http://host:8000"])
+    assert len(t1) == 1
+    fp = t1[0]["engine_fp"]
+    assert isinstance(fp, str) and len(fp) == 64
+    assert fp == t2[0]["engine_fp"], "same bytes -> same fingerprint"
+    assert t1[0]["engine_entry"]["id"] == "vllm-qwen3"
+    monkeypatch.setattr(bench, "_req",
+                        lambda url, **kw: _models_payload("other-engine"))
+    t3 = bench.discover(["http://host:8000"])
+    assert t3[0]["engine_fp"] != fp, "different engine -> different fingerprint"
+
+
+def test_rows_carry_runtime_fingerprint(monkeypatch):
+    monkeypatch.setattr(bench, "_req", lambda url, **kw: _models_payload())
+    monkeypatch.setattr(bench, "chat_stream",
+                        lambda *a, **k: ("yes", 1.0, 0.1, 10.0))
+    cfg = {"urls": ["http://host:8000"],
+           "questions": [{"id": "q0", "prompt": "p", "check": "contains:yes"}],
+           "repeats": 1, "preflight": False}
+    rows = bench.run(cfg)
+    assert len(rows[0]["fp"]) == 64
+    assert rows[0]["model"] == "vllm-qwen3"
+
+
+def test_hand_targets_without_fingerprint_stay_honest(monkeypatch):
+    # a hand-built target (config targets) carries no engine declaration:
+    # the fp stays "" — absence is honest, never fabricated.
+    monkeypatch.setattr(bench, "chat_stream",
+                        lambda *a, **k: ("yes", 1.0, 0.1, 10.0))
+    cfg = {"targets": [{"name": "h", "url": "http://h:1", "model": "m"}],
+           "questions": [{"id": "q0", "prompt": "p", "check": "contains:yes"}],
+           "repeats": 1, "preflight": False}
+    rows = bench.run(cfg)
+    assert rows[0]["fp"] == ""
+
+
+def _rcpt_fp(gpu, verdicts, engine_fp="", label="adapter"):
+    r = _rcpt(gpu, verdicts, label)
+    r["engine_fp"] = engine_fp
+    return r
+
+
+def test_compare_refuses_cross_engine_fingerprint_without_flag():
+    import pytest
+    a = _rcpt_fp("RTX PRO 4000", ["PASS", "FAIL"], "a" * 64)
+    b = _rcpt_fp("RTX PRO 4000", ["PASS", "PASS"], "b" * 64)
+    with pytest.raises(ValueError, match="engine fingerprint"):
+        bench.compare_receipts(a, b)
+    out = bench.compare_receipts(a, b, allow_engine_mismatch=True)
+    assert out["overall"]["a_pass"] == 1 and out["overall"]["b_pass"] == 2
+
+
+def test_compare_engine_fingerprint_disclosure_and_legacy():
+    # same engine: no note. one side legacy (no fp): warning-shaped
+    # disclosure, never silent, never a block. both legacy: disclosed too.
+    same = (_rcpt_fp("RTX PRO 4000", ["PASS"], "c" * 64),
+            _rcpt_fp("RTX PRO 4000", ["PASS"], "c" * 64))
+    out = bench.compare_receipts(*same)
+    assert out.get("engine_fp_note", "") == ""
+    legacy = (_rcpt_fp("RTX PRO 4000", ["PASS"], "c" * 64),
+              _rcpt_fp("", ["PASS"], ""))
+    out = bench.compare_receipts(*legacy)
+    assert out["overall"]["a_pass"] == 1
+    assert out.get("engine_fp_note"), "legacy absence is disclosed"
+    both = (_rcpt_fp("", ["PASS"], ""), _rcpt_fp("", ["PASS"], ""))
+    out = bench.compare_receipts(*both)
+    assert out.get("engine_fp_note"), "both-legacy is disclosed too"

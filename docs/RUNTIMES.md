@@ -4,6 +4,18 @@ Status: ANALYSIS/PLAN (2026-11-28 night, farm-paused reading). Facts
 cited from repo files; open questions marked. Nothing here is executed
 until a parity gate exists (§5).
 
+*Update (2026-12-16, Squad-02):* §5A LANDED — the runtime fingerprint is
+in the machinery: `bench.discover` captures each engine's own
+`/v1/models` entry (`engine_fp` + raw `engine_entry`), every bench row
+carries `fp` (hand-built targets stay "" — honest absence), and
+`compare_receipts` gained the ENGINE-FINGERPRINT law (the card law's
+runtime sibling: cross-engine pairs refuse unless
+`--allow-engine-mismatch`; absence passes with a disclosed note). The
+serve_bench receipt carries `engine_fp` from its own ready-wait payload
+(one definition: same digest law as the orchestrator's). Receipt: full
+suite 433 passed / 2 skipped (both live-API env-gated, named) in ~21s.
+§5B (GGUF parity harness) remains farm-bound — numbers-only until run.
+
 ## 1. What we actually serve today
 
 The loop's artifact is NOT a model file — it is a (base, adapter) pair

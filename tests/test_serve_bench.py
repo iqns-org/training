@@ -202,3 +202,15 @@ def test_bucket_of_legacy_positions_unchanged(sb):
     receipts (41c921 on disk) stay groupable by the same function."""
     assert sb._bucket_of({"id": "graph-qa-0"}) == "graph-qa"
     assert sb._bucket_of({"id": "abstain-7"}) == "abstain"
+
+
+def test_engine_fp_bridge(sb):
+    # RUNTIMES §5A: the receipt's engine fingerprint is the served
+    # model's OWN entry digest — and ONE definition: it must equal the
+    # orchestrator's bench.engine_fingerprint for the same entry.
+    from orchestrator import bench
+    entry = {"id": "qwen3", "object": "model", "owned_by": "vllm"}
+    fp = sb._engine_fp_of({"data": [entry]}, "qwen3")
+    assert len(fp) == 64
+    assert fp == bench.engine_fingerprint(entry), "one fingerprint law"
+    assert sb._engine_fp_of({"data": [entry]}, "other") == ""

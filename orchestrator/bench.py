@@ -43,6 +43,7 @@ computed over the whole repeat group, not the first sample only.
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
 import json
 import re
@@ -124,9 +125,23 @@ def _req(url: str, body: dict | None = None, timeout: float = 120,
         return json.loads(resp.read())
 
 
+def engine_fingerprint(entry: dict) -> str:
+    """RUNTIMES §5A runtime fingerprint: the deterministic digest of one
+    engine-DECLARED model entry. Whatever `/v1/models` declares IS the
+    fingerprint input — fields the engine does not expose are simply not
+    there (honest absence; nothing fabricated). Same bytes -> same
+    fingerprint; one byte different -> a different fingerprint (the
+    raw-bytes law). Cross-runtime numbers mix silently without it."""
+    return hashlib.sha256(
+        json.dumps(entry, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
 def discover(urls: list[str]) -> list[dict]:
     """One target per (url, model) — the engine IS the truth: whatever
-    /v1/models answers is benchmarkable. Offline endpoints are skipped."""
+    /v1/models answers is benchmarkable. Offline endpoints are skipped.
+    Each target carries the engine fingerprint + the raw entry (RUNTIMES
+    §5A): the rows can only be compared when the runtime is known."""
     targets = []
     for url in urls:
         base = url.rstrip("/")
@@ -138,7 +153,9 @@ def discover(urls: list[str]) -> list[dict]:
         for m in data:
             mid = m["id"]
             targets.append({"name": base.split("//")[1].split(":")[0],
-                            "url": base, "model": mid})
+                            "url": base, "model": mid,
+                            "engine_fp": engine_fingerprint(m),
+                            "engine_entry": m})
     return targets
 
 
@@ -543,6 +560,7 @@ def run(config: dict, sink: list | None = None) -> list[dict]:
             verdict = score(q.get("check", "none"), texts, q)
             rows.append({
                 "host": t["name"], "model": t["model"], "q": q["id"],
+                "fp": t.get("engine_fp", ""),
                 "pass": verdict, "passes": sum(v == "PASS"
                                                for v in verdicts),
                 "repeats": repeats,
@@ -624,7 +642,8 @@ def mcnemar_exact(a_pass: set, b_pass: set, ids) -> dict:
 
 
 def compare_receipts(a: dict, b: dict, label: str = "adapter",
-                     allow_card_mismatch: bool = False) -> dict:
+                     allow_card_mismatch: bool = False,
+                     allow_engine_mismatch: bool = False) -> dict:
     """Paired exec-bench comparison of two serve_bench receipts (the
     v1-vs-v2 seam). Rows pair BY ID — identical eval bytes is the whole
     point — and the shift claim is McNemar, not rate arithmetic.
@@ -638,6 +657,23 @@ def compare_receipts(a: dict, b: dict, label: str = "adapter",
         raise ValueError(f"card mismatch {card_a!r} vs {card_b!r}: pair on "
                          "the same card family or pass --allow-card-mismatch "
                          "(temp-0 seed-7 drifts ~±10% across families)")
+    # ENGINE-FINGERPRINT LAW (RUNTIMES §5A): the card law's runtime
+    # sibling — a receipt pair measured on DIFFERENT engines refuses
+    # (cross-runtime numbers silently mix); absence passes with a
+    # disclosed note, never silently, never a block (grade history).
+    fp_a, fp_b = a.get("engine_fp", ""), b.get("engine_fp", "")
+    if fp_a and fp_b and fp_a != fp_b and not allow_engine_mismatch:
+        raise ValueError(
+            f"engine fingerprint mismatch {fp_a[:12]}… vs {fp_b[:12]}…: "
+            "the runtime changed between receipts — pair on the same "
+            "engine or pass --allow-engine-mismatch (RUNTIMES §5A)")
+    if fp_a == fp_b and fp_a:
+        fp_note = ""
+    elif fp_a or fp_b:
+        fp_note = ("one receipt lacks an engine fingerprint "
+                   "(legacy or unknown runtime)")
+    else:
+        fp_note = "both receipts lack engine fingerprints (legacy)"
     ra = a["bench"][label]["rows"]
     rb = b["bench"][label]["rows"]
     ia = {r["id"]: r for r in ra}
@@ -653,6 +689,8 @@ def compare_receipts(a: dict, b: dict, label: str = "adapter",
         if ib[i]["verdict"] == "PASS":
             cell["b"].add(i)
     out = {"a_gpu": card_a, "b_gpu": card_b, "label": label,
+           "a_engine_fp": fp_a, "b_engine_fp": fp_b,
+           "engine_fp_note": fp_note,
            "paired_rows": len(shared), "per_bucket": {}}
     for bucket, cell in sorted(per.items()):
         ids = cell["ids"]
@@ -710,6 +748,9 @@ def main(argv=None) -> int:
                          "pair on (base|adapter)")
     ap.add_argument("--allow-card-mismatch", action="store_true",
                     help="compare across card families knowingly")
+    ap.add_argument("--allow-engine-mismatch", action="store_true",
+                    help="compare across engine fingerprints knowingly "
+                         "(RUNTIMES §5A runtime law)")
     args = ap.parse_args(argv)
 
     if args.compare:                      # pure-local mode: no endpoint
@@ -717,7 +758,8 @@ def main(argv=None) -> int:
         b = json.loads(open(args.compare[1]).read())
         try:
             print(json.dumps(compare_receipts(
-                a, b, args.compare_label, args.allow_card_mismatch),
+                a, b, args.compare_label, args.allow_card_mismatch,
+                args.allow_engine_mismatch),
                 indent=1))
         except ValueError as e:
             print(f"compare refused: {e}", file=sys.stderr)

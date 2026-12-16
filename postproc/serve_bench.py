@@ -24,6 +24,7 @@ crash). Nonzero = boot died; the vllm log tail is echoed to stdout so
 the transport forensics ride the run.log like every other stage.
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -115,6 +116,20 @@ def _gpu_name() -> str:
             else ""
     except Exception:                                    # noqa: BLE001
         return ""
+
+
+def _engine_fp_of(models: dict, served_id: str) -> str:
+    """ENGINE fingerprint IN the receipt (RUNTIMES §5A, the card law's
+    runtime sibling): the digest of the served model's own /v1/models
+    entry — the runtime identity that makes paired numbers comparable.
+    Same law as the orchestrator's bench.engine_fingerprint (sha256 of
+    the normalized entry); "" when the id is absent (honest absence)."""
+    for m in models.get("data", []):
+        if m.get("id") == served_id:
+            return hashlib.sha256(
+                json.dumps(m, sort_keys=True, default=str).encode()
+            ).hexdigest()
+    return ""
 
 
 def _gold_audit(benchmod, questions: list) -> list:
@@ -371,6 +386,7 @@ def main() -> int:
            "--enforce-eager"]
     log_path = "/work/vllm.log"
     result = {"cmd": cmd[2:], "model": model_arg, "gpu": _gpu_name(),
+              "engine_fp": "",
               "summary": model_summary(args.input), "rows": []}
 
     with open(log_path, "wb") as logf:
@@ -388,6 +404,12 @@ def main() -> int:
                     ids = [m.get("id") for m in models.get("data", [])]
                     if args.served in ids:
                         loaded = True
+                        # RUNTIMES §5A: the served model's own entry IS
+                        # the receipt's engine fingerprint — captured
+                        # from THIS payload (zero extra calls); "" when
+                        # never loaded (honest absence, never faked).
+                        result["engine_fp"] = _engine_fp_of(
+                            models, args.served)
                         break
                 except Exception:
                     pass
