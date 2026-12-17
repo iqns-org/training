@@ -5,7 +5,7 @@
 PY := .venv/bin/python
 PIP := .venv/bin/pip
 
-CANONICAL  ?= pi00.lan:30080/quadra/trainer
+CANONICAL  ?= registry.quadra.lan:30080/quadra/trainer
 TAG        ?= dev
 
 .venv/bin/python:

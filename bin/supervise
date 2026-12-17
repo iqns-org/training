@@ -13,7 +13,7 @@
 # bounds zombie billing for them.
 #
 # Install (user cron, every 15 min):
-#   */15 * * * * /media/me/developer/cogs/training/bin/supervise \
+#   */15 * * * * /media/me/developer/cogs/models/model-trainer/bin/supervise \
 #       >> /tmp/qtrain-supervise.log 2>&1
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -130,7 +130,11 @@ class Dav:
                  user: str = "orchestrator", timeout: float = 60.0):
         load_dotenv()
         self.base = (base or os.environ.get("FILES_DAV",
-                       "http://pi00.lan:3016/dav")).rstrip("/")
+                       # pi00 decommissioned 2026-12-18: the DAV daemon
+                       # now rides the cluster (rmcp-files on daddy). From
+                       # the workstation, tunnel it: ssh -N -L
+                       # 13016:10.9.0.5:3016 me@192.168.20.222 (KB-LANE 5).
+                       "http://127.0.0.1:13016/dav")).rstrip("/")
         self.token = token if token is not None else os.environ.get(
             "FILES_TOKEN", "")
         if not self.token:

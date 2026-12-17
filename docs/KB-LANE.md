@@ -155,7 +155,8 @@ the first 63-doc demo round, 110 verified templates out):**
    carry punctuation; metadata lines (~11% measured) do. The cite-
    the-proof family (G10) must read evidence, not the fixture parser.
 
-**Env:** `FILES_DAV` (default `http://pi00.lan:3016/dav`),
+**Env:** `FILES_DAV` (default `http://127.0.0.1:13016/dav` = tunnel face,
+see below; pi00 decommissioned 2026-12-18),
 `FILES_TOKEN` (a files ADMIN token — same token class EXTRACT_TOKEN is),
 `KB_STORE` (default `vault`), `EXTRACT_URL` (optional, same-node only,
 for `health` / direct `hook` / `re_extract`). All secrets env-only, the
@@ -200,8 +201,12 @@ node tunnel** — same vault, same sidecar, same S3, same rules; only the
 tool-host sits workstation-side:
 
 ```bash
-ssh -f -N -L 13016:127.0.0.1:3016 -L 13090:127.0.0.1:30900 me@pi00.lan
-FILES_DAV=http://127.0.0.1:13016/dav S3_ENDPOINT=http://127.0.0.1:13090 \
+# pi00 decommissioned 2026-12-18: DAV lives on svc/rmcp-files
+# (ClusterIP, hostNetwork=false) on daddy; rustfs is s3-models, NodePort
+# 30910 on EVERY node — directly reachable, no tunnel needed.
+ssh -f -N -L 13016:$(kubectl -n quadra get svc rmcp-files \
+    -o jsonpath='{.spec.clusterIP}'):3016 me@192.168.20.222
+FILES_DAV=http://127.0.0.1:13016/dav S3_ENDPOINT=http://192.168.20.222:30910 \
   bin/ingest pull vault/corpus/whs/Model-WHS-Regulations-2025.pdf --domain construction
 ```
 

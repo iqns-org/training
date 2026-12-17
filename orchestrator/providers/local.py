@@ -1,15 +1,18 @@
 """Local provider — $0 jobs as K8s Jobs on the cluster itself.
 
 A "pod" is a batch Job (one pod, RestartPolicy Never) created via
-`k3s kubectl` over SSH on the pi node, with the trainer hostPath lane
+`k3s kubectl` over SSH on the control plane (mac00.quadra = 192.168.20.222;
+pi00 decommissioned 2026-12-18), with the trainer hostPath lane
 (/srv/mcps/trainer) mounted at /data — the exact tree mcp-trainer pods
 already read, so the host lane needs zero sync and zero credentials.
 
-v1 targets pi00 CPU (ONNX export, int8 quantize, eval, merge). GPU
-jobs on nano0 reuse the same Job path with a nodeSelector + per-node
-volume once needed (arm64 CUDA images are a separate build).
+GPU jobs claim via DRA (deviceclass gpu.nvidia.com — the cluster runs
+the nvidia DRA driver; `nvidia.com/gpu` limits DON'T EXIST here, they
+would schedule forever). Jobs land on the daddy.quadra role=gpu node
+via LOCAL_NODE when the 3090s are stood down.
 
-Image pull runs on-node (arm64!). LOCAL_SSH_HOST default me@pi00.local.
+LOCAL_SSH_HOST default me@192.168.20.222; LOCAL_NODE default
+mac00.quadra; LOCAL_GPU_CLASS default gpu.nvidia.com.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ spec:
       volumes:
         - name: lane
           hostPath: {{path: {lane}, type: DirectoryOrCreate}}
-"""
+{resource_claims}"""
 
 
 class LocalProvider:
@@ -56,8 +59,11 @@ class LocalProvider:
 
     def __init__(self, ssh_host: str | None = None):
         self.host = (ssh_host or os.environ.get("LOCAL_SSH_HOST",
-                                                "me@pi00.local"))
-        self.node = self.host.rsplit("@", 1)[-1].split(".")[0]  # pi00
+                                                "me@192.168.20.222"))
+        # pi00 decommissioned 2026-12-18: the Job target node is NOT
+        # derivable from the ssh host (IP literal -> garbage label), and
+        # node names carry the .quadra suffix. LOCAL_NODE pins it.
+        self.node = os.environ.get("LOCAL_NODE", "mac00.quadra")
 
     # -- ssh/kubectl plumbing --------------------------------------------
     def _kctl(self, remote_args: list[str], stdin: bytes | None = None,
@@ -80,15 +86,33 @@ class LocalProvider:
         env_block = "\n".join(
             f"            - name: {k}\n              value: {shlex.quote(str(v))}"
             for k, v in (env or {}).items())
-        gpu_block = ("resources: {limits: {nvidia.com/gpu: 1}}"
-                     if "gpu" in gpu_id else "")
+        want_gpu = "gpu" in gpu_id
+        # DRA, not nvidia.com/gpu limits (the deviceclass gpu.nvidia.com is
+        # what daddy advertises; the fleet's live pods use the same claims
+        # shape). Inline template claim: deleted with the Job, so the
+        # device returns to the pool automatically — no admin cleanup.
+        gpu_block = ("resources:\n            claims:\n"
+                     "              - name: gpu") if want_gpu else ""
+        resource_claims = (f"""      resourceClaims:
+        - name: gpu
+          template:
+            spec:
+              devices:
+                requests:
+                  - name: gpu
+                    exactly:
+                      resource: {os.environ.get("LOCAL_GPU_CLASS",
+                                                "gpu.nvidia.com")}
+                      allocationCount: {max(1, int(gpu_count))}
+""" if want_gpu else "")
         # json.dumps yields a YAML flow sequence with correct quoting
         command_block = (f"command: {json.dumps(['sh', '-c', args])}"
                          if args else "")
         manifest = _JOB_TMPL.format(
             name=name, ns=NS, deadline=deadline_seconds, node=self.node,
             image=image, gpu_block=gpu_block, env_block=env_block,
-            command_block=command_block, lane=LANE_PATH)
+            command_block=command_block, lane=LANE_PATH,
+            resource_claims=resource_claims)
         self._kctl(["apply", "-f", "-"], stdin=manifest.encode())
         return Instance(provider="local", id=f"{self.host}/{name}",
                         status="provisioning", name=name, gpu_type=gpu_id)

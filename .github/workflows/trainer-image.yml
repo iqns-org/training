@@ -59,7 +59,7 @@ jobs:
           echo "Launch pods with:" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "    ${IMAGE}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Canonical copy after scripts/sync-image.sh:" >> "$GITHUB_STEP_SUMMARY"
-          echo "    pi00.lan:30080/quadra/trainer@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "    registry.quadra.lan:30080/quadra/trainer@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
 
       # Failure-only diagnostics: raw job logs have 404'd twice, so probe
       # facts are emitted as check-run annotations (API-readable) on red

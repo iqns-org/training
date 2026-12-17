@@ -1,7 +1,7 @@
 name: postproc-image
 
 # Cost policy: builds fire on p-v* release tags ONLY. Multi-arch:
-# arm64 for the local lane (pi00/nano0), amd64 for cloud stage pods
+# arm64 for the local lane (orin: nano0/nano1), amd64 for cloud stage pods
 # (RunPod). No cache: torch layers poison gha cache exports (see the
 # trainer-image zombie tails) and postproc builds are rare.
 

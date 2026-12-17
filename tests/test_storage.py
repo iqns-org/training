@@ -7,7 +7,7 @@ from orchestrator import storage
 
 @pytest.fixture()
 def fake_env(monkeypatch):
-    monkeypatch.setenv("S3_ENDPOINT", "http://pi00.lan:30900")
+    monkeypatch.setenv("S3_ENDPOINT", "http://192.168.20.222:30910")
     monkeypatch.setenv("S3_ACCESS_KEY", "AKIATEST")
     monkeypatch.setenv("S3_SECRET_KEY", "secretkey")
     monkeypatch.setenv("S3_BUCKET", "quadra-ml")
@@ -15,7 +15,7 @@ def fake_env(monkeypatch):
 
 def test_presign_shape(fake_env):
     url = storage.presign("GET", "datasets/queer/abc/data.jsonl", expires=3600)
-    assert url.startswith("http://pi00.lan:30900/quadra-ml/datasets/queer/abc/data.jsonl?")
+    assert url.startswith("http://192.168.20.222:30910/quadra-ml/datasets/queer/abc/data.jsonl?")
     for token in ("X-Amz-Algorithm=AWS4-HMAC-SHA256", "X-Amz-Credential=AKIATEST",
                   "X-Amz-Signature=", "X-Amz-Expires=3600",
                   "X-Amz-SignedHeaders=host"):

@@ -285,8 +285,8 @@ FLEET_A = """@base <http://127.0.0.1:3116/vault.meta/specs/SWMS-mwbr4ndg.pdf.sem
 """
 
 # same facts, different deployment host + revision file name → same ttl@h
-FLEET_B = FLEET_A.replace("127.0.0.1:3116", "pi00.lan:3016") \
-                 .replace("127.0.0.1:3017", "pi00.lan:3017") \
+FLEET_B = FLEET_A.replace("127.0.0.1:3116", "192.168.20.222:3016") \
+                 .replace("127.0.0.1:3017", "192.168.20.222:3017") \
                  .replace("SWMS-mwbr4ndg", "SWMS-mwe3dj3v")
 
 
