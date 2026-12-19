@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2123,6 +2124,14 @@ def cmd_sample(args):
     roots = ([Path(args.out)] if args.out else [SCEN_ROOT, DERIVED_ROOT])
     tmp = TMP / "rft"
     tmp.mkdir(parents=True, exist_ok=True)
+    # WP-1 PROVENANCE (PLAN-loop-close L1/L2): every completion lands in
+    # ONE append-only ledger BEFORE filtering. Rejection is a grade, not a
+    # deletion — rejects carry the full completion text (no 1500-char cut)
+    # so `synth replay` can rebuild any dataset without calling a model.
+    ledger_name = getattr(args, "ledger", "current")
+    ledger_path = tmp / f"ledger-{ledger_name}.jsonl"
+    ledger_fh = ledger_path.open("a")
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     grammar = None
     if getattr(args, "guided", False):
         # R3 serve-flag, PROVEN 2026-11-27: this engine (vLLM v0.34)
@@ -2191,17 +2200,56 @@ def cmd_sample(args):
                 comps = [((c.get("message") or {}).get("content")
                           or "").strip()
                          for c in resp.get("choices") or []] or [""]
+                # WP-2 lane: keep the teacher's reasoning trace when the
+                # endpoint returns one (reasoning_content / reasoning).
+                # Empty string otherwise - the field always exists.
+                traces = [((c.get("message") or {}).get("reasoning_content")
+                           or (c.get("message") or {}).get("reasoning")
+                           or "")
+                          for c in resp.get("choices") or []]
             except Exception as exc:
                 stats["errors"].append(str(exc)[:120])
                 continue
-            for completion in comps:
+            prompt_hash = hashlib.sha256(
+                json.dumps(prompt, sort_keys=True,
+                           ensure_ascii=False).encode()).hexdigest()
+            for k_index, completion in enumerate(comps):
+                trace = traces[k_index] if k_index < len(traces) else ""
+                fam = ("graph-" if "graph" in rec["id"]
+                       else "") + rec["system"]
+                # WP-1: ledger row for EVERY completion, graded or not,
+                # FULL text (no truncation). Written before the keep/
+                # reject split below - that split only decides where the
+                # row is COPIED, never whether it exists.
+                row_id = hashlib.sha256(
+                    (prompt_hash + completion).encode()).hexdigest()[:16]
+                ok, why = grade_completion(rec, messages, expected,
+                                           completion) if completion \
+                    else (False, "empty-completion")
+                ledger_fh.write(json.dumps({
+                    "row_id": row_id,
+                    "prompt_hash": prompt_hash,
+                    "teacher_model": args.model,
+                    "endpoint": args.url,
+                    "temperature": args.temperature,
+                    "k_index": k_index,
+                    "reasoning": trace,
+                    "completion": completion,
+                    "s": 1 if ok else 0,
+                    "why": why,
+                    "family": fam,
+                    "system": rec["system"],
+                    "rec_id": rec["id"],
+                    "prompt": prompt,
+                    "gold": messages[2]["content"],
+                    "cycle_id": ledger_name,
+                    "started": started,
+                }, ensure_ascii=False) + "\n")
                 if not completion:
                     stats["rejects"]["empty-completion"] = \
                         stats["rejects"].get("empty-completion", 0) + 1
                     continue
                 stats["sampled"] += 1
-                ok, why = grade_completion(rec, messages, expected,
-                                           completion)
                 if not ok:
                     key = why.split(":", 1)[0] if ":" in why else why
                     stats["rejects"][key] = \
@@ -2215,24 +2263,27 @@ def cmd_sample(args):
                     # the rows BEHIND the counts: (prompt, gold, the
                     # model's own completion, the assert that disposed
                     # it) — consumed by `synth pairs` as DPO fuel and
-                    # by human eyes as the family->cause map.
+                    # by human eyes as the family->cause map. WP-1:
+                    # FULL completion here (the ledger is the durable
+                    # record; this dump stays for the pairs lane).
                     rj.write(json.dumps({
                         "system": rec["system"], "id": rec["id"],
                         "bucket": key, "why": why,
                         "prompt": prompt,
                         "gold": messages[2]["content"],
-                        "completion": completion[:1500],
+                        "completion": completion,
+                        "row_id": row_id,
                     }, ensure_ascii=False) + "\n")
                     stats["reject_dump"] = str(rejects_path)
                 if ok:
                     stats["kept"] += 1
-                    fam = ("graph-" if "graph" in rec["id"]
-                           else "") + rec["system"]
                     stats["by_family"][fam] = \
                         stats["by_family"].get(fam, 0) + 1
                     fh.write(json.dumps({"messages": messages[:2] + [
                         {"role": "assistant", "content": completion}]},
                         ensure_ascii=False) + "\n")
+    ledger_fh.close()
+    stats["ledger"] = str(ledger_path)
     stats["yield"] = round(stats["kept"] / max(1, stats["sampled"]), 3)
     if args.dataset:
         dest = DATA_ROOT / "datasets" / args.dataset
@@ -2271,6 +2322,118 @@ def cmd_pairs(args):
             n += 1
             by_sys[r["system"]] = by_sys.get(r["system"], 0) + 1
     print(json.dumps({"pairs": n, "by_system": by_sys, "out": str(out)}))
+    return 0
+
+
+# ── WP-1: the ledger spine — replay + stats ──────────────────────────────
+#
+# The ledger (tmp/synth/rft/ledger-<name>.jsonl) is the durable record of
+# EVERY completion a sampling run produced, passers and rejects alike, with
+# full text and the grade. `replay` rebuilds a dataset from it with ZERO
+# model calls (the L2 guarantee); `ledger-stats` is the durable yield
+# report that survives the session.
+
+def _ledger_path(name):
+    p = Path(name)
+    return p if p.is_absolute() or p.exists() else TMP / "rft" / f"ledger-{name}.jsonl"
+
+
+def _ledger_rows(path):
+    rows = []
+    for line in Path(path).read_text().splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def cmd_replay(args):
+    """WP-1 replay: ledger rows -> dataset file, no model, no spend.
+    The dataset shape matches what the sampling lane wrote:
+      s=1 rows -> {"messages": [system, user, assistant]} (SFT fuel)
+      s=0 rows -> {"messages": [system, user, assistant=gold],
+                   "rejected": {"messages": [system, user, assistant=bad]}}
+    The trace flag (WP-2) prepends the teacher's reasoning to the
+    assistant turn for s=1 rows."""
+    path = _ledger_path(args.ledger)
+    if not path.exists():
+        print(json.dumps({"error": f"ledger not found: {path}"}))
+        return 1
+    rows = _ledger_rows(path)
+    kept = rejected = 0
+    out_rows = []
+    for r in rows:
+        if args.s is not None and r["s"] != args.s:
+            continue
+        if args.family and not r.get("family", "").startswith(args.family):
+            continue
+        if r["s"] == 1:
+            content = r["completion"]
+            if args.trace and r.get("reasoning"):
+                content = r["reasoning"] + "\n\n" + content
+            out_rows.append({"messages": r["prompt"] + [
+                {"role": "assistant", "content": content}]})
+            kept += 1
+        else:
+            out_rows.append({
+                "messages": r["prompt"] + [
+                    {"role": "assistant", "content": r["gold"]}],
+                "rejected": {"messages": r["prompt"] + [
+                    {"role": "assistant", "content": r["completion"]}]},
+            })
+            rejected += 1
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(
+        json.dumps(x, ensure_ascii=False) + "\n" for x in out_rows))
+    receipt = {"out": str(out), "rows": len(out_rows),
+               "kept": kept, "rejected": rejected,
+               "sha256": hashlib.sha256(out.read_bytes()).hexdigest()[:16],
+               "ledger": str(path)}
+    print(json.dumps(receipt, indent=1, ensure_ascii=False))
+    return 0
+
+
+def cmd_ledger_stats(args):
+    """WP-1 durable yield report: per-family pass/reject counts, per-bucket
+    reject causes, and the trace-coverage share. Reads the ledger only —
+    no model, no oracle (the grades are already in the rows)."""
+    path = _ledger_path(args.ledger)
+    if not path.exists():
+        print(json.dumps({"error": f"ledger not found: {path}"}))
+        return 1
+    rows = _ledger_rows(path)
+    if args.family:
+        rows = [r for r in rows
+                if r.get("family", "").startswith(args.family)]
+    by_family = {}
+    by_bucket = {}
+    traced = 0
+    for r in rows:
+        fam = r.get("family", "?")
+        slot = by_family.setdefault(fam, {"total": 0, "pass": 0, "reject": 0})
+        slot["total"] += 1
+        if r["s"] == 1:
+            slot["pass"] += 1
+        else:
+            slot["reject"] += 1
+            key = (r.get("why") or "?").split(":", 1)[0]
+            by_bucket[key] = by_bucket.get(key, 0) + 1
+        if r.get("reasoning"):
+            traced += 1
+    total = len(rows)
+    passed = sum(1 for r in rows if r["s"] == 1)
+    report = {
+        "ledger": str(path),
+        "rows": total,
+        "pass": passed,
+        "reject": total - passed,
+        "yield": round(passed / total, 3) if total else 0.0,
+        "trace_coverage": round(traced / total, 3) if total else 0.0,
+        "by_family": by_family,
+        "reject_buckets": dict(sorted(by_bucket.items(),
+                                      key=lambda kv: -kv[1])),
+    }
+    print(json.dumps(report, indent=1, ensure_ascii=False))
     return 0
 
 
@@ -3648,6 +3811,10 @@ def main(argv=None):
                         "structural_tag (v0.34+ portable grammar; ORIN "
                         "WARNING: minutes per generation, wedged the "
                         "first full pass — probe small, AS-BUILT 7)")
+    s.add_argument("--ledger", default="current",
+                   help="ledger name: append to tmp/synth/rft/"
+                        "ledger-<name>.jsonl (WP-1 provenance spine; "
+                        "every completion lands here BEFORE filtering)")
     s.set_defaults(func=cmd_sample)
     pj = sub.add_parser("pairs", help="reject dump -> DPO pairs (r3 fuel)")
     pj.add_argument("--in", dest="infile", help="rejects jsonl (default tmp/rft/rejects.jsonl)")
@@ -3679,6 +3846,29 @@ def main(argv=None):
     g2.add_argument("--out", help="write graded rows (with reward s) here")
     g2.add_argument("--derived", help="derived root to grade against")
     g2.set_defaults(func=cmd_grade)
+    rp = sub.add_parser("replay", help="WP-1: rebuild a dataset from a "
+                                       "ledger WITHOUT calling any model "
+                                       "(L2 replay guarantee)")
+    rp.add_argument("--ledger", required=True,
+                    help="ledger jsonl path (or name under tmp/synth/rft)")
+    rp.add_argument("--out", required=True,
+                    help="dataset file to write (rft.jsonl or dpo.jsonl "
+                         "shape)")
+    rp.add_argument("--s", type=int, choices=(0, 1), default=1,
+                    help="grade filter: 1 = passers (SFT fuel), "
+                         "0 = rejects (DPO fuel), omit for all")
+    rp.add_argument("--family", help="restrict to one family prefix")
+    rp.add_argument("--trace", action="store_true",
+                    help="emit trace-sft shape: assistant = reasoning + "
+                         "answer (WP-2); default is answer-only")
+    rp.set_defaults(func=cmd_replay)
+    ls = sub.add_parser("ledger-stats", help="WP-1: durable yield report "
+                                             "from a ledger (replaces "
+                                             "in-run stats as the record)")
+    ls.add_argument("--ledger", required=True,
+                    help="ledger jsonl path (or name under tmp/synth/rft)")
+    ls.add_argument("--family", help="restrict to one family")
+    ls.set_defaults(func=cmd_ledger_stats)
     gp = sub.add_parser("gaps", help="P7/R10: bench failures -> synthesis "
                                      "proposals")
     gp.add_argument("--bench", required=True)

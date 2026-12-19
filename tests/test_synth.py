@@ -826,3 +826,118 @@ def test_cmd_sample_batched_one_call(tmp_path, monkeypatch, capsys):
     assert stats["sampled"] == 3 and stats["kept"] == 3
     rows = (tmp_path / "rft" / "rft.jsonl").read_text().splitlines()
     assert len(rows) == 3
+    # WP-1: every completion also landed in the ledger with FULL text
+    ledger = (tmp_path / "rft" / "ledger-current.jsonl").read_text()
+    lrows = [__import__("json").loads(l) for l in ledger.splitlines()]
+    assert len(lrows) == 3
+    assert all(r["s"] == 1 and r["completion"] for r in lrows)
+    assert stats["ledger"].endswith("ledger-current.jsonl")
+
+
+def test_ledger_records_rejects_full_text(tmp_path, monkeypatch, capsys):
+    """WP-1 LAW: rejection is a grade, not a deletion. A reject row
+    carries the FULL completion (no 1500-char cut) + the why bucket."""
+    import argparse
+    import importlib.machinery as mach
+    import importlib.util
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "synth_rej", str(root / "src" / "synth.py"),
+        loader=mach.SourceFileLoader("synth_rej", str(root / "src" / "synth.py")))
+    synth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synth)
+    long_completion = "X" * 4000
+    monkeypatch.setattr(synth, "http_json", lambda url, body, timeout=None: {
+        "choices": [{"message": {"content": long_completion,
+                                 "reasoning_content": "think hard"}}]})
+    msgs = [{"role": "assistant", "content": "ctx"},
+            {"role": "user", "content": "say it"},
+            {"role": "assistant", "content": "gold"}]
+    rec = {"id": "derived/nl-to-ir/t1", "system": "nl-to-ir"}
+    monkeypatch.setattr(synth.check, "expansions", lambda r: [(msgs, None)])
+    monkeypatch.setattr(synth, "grade_completion",
+                        lambda rec, m, e, c: (False, "CompileError: bad"))
+    monkeypatch.setattr(synth, "TMP", tmp_path)
+    src = tmp_path / "scen"
+    src.mkdir()
+    (src / "t1.json").write_text(__import__("json").dumps(rec))
+    args = argparse.Namespace(url="http://fake/v1", model="m", k=1,
+                              limit=1, temperature=0.8, max_tokens=16,
+                              task=None, out=str(src), dataset=None,
+                              guided=False, ledger="rej-test")
+    assert synth.cmd_sample(args) == 0
+    lrow = __import__("json").loads(
+        (tmp_path / "rft" / "ledger-rej-test.jsonl")
+        .read_text().splitlines()[0])
+    assert lrow["s"] == 0 and lrow["why"] == "CompileError: bad"
+    assert lrow["completion"] == long_completion       # FULL, not cut
+    assert lrow["reasoning"] == "think hard"
+    assert lrow["cycle_id"] == "rej-test"
+    # the pairs-lane dump also carries the full text now
+    rj = __import__("json").loads(
+        (tmp_path / "rft" / "rejects.jsonl").read_text().splitlines()[0])
+    assert rj["completion"] == long_completion
+
+
+def test_ledger_replay_roundtrip(tmp_path, monkeypatch, capsys):
+    """WP-1 L2: replay rebuilds SFT and DPO datasets from a ledger with
+    ZERO model calls — the grades are already in the rows."""
+    import argparse
+    import importlib.machinery as mach
+    import importlib.util
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "synth_replay", str(root / "src" / "synth.py"),
+        loader=mach.SourceFileLoader("synth_replay", str(root / "src" / "synth.py")))
+    synth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synth)
+    monkeypatch.setattr(synth, "TMP", tmp_path)
+    prompt = [{"role": "system", "content": "s"},
+              {"role": "user", "content": "u"}]
+    rows = [
+        {"row_id": "a", "s": 1, "completion": "GOOD", "why": "oracle pass",
+         "family": "nl-to-ir", "reasoning": "trace", "prompt": prompt,
+         "gold": "GOLD"},
+        {"row_id": "b", "s": 0, "completion": "BAD", "why": "CompileError",
+         "family": "nl-to-ir", "reasoning": "", "prompt": prompt,
+         "gold": "GOLD"},
+    ]
+    ledger = tmp_path / "rft" / "ledger-rt.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("".join(__import__("json").dumps(r) + "\n"
+                              for r in rows))
+    # SFT replay (s=1)
+    out = tmp_path / "out" / "rft.jsonl"
+    args = argparse.Namespace(ledger=str(ledger), out=str(out), s=1,
+                              family=None, trace=False)
+    assert synth.cmd_replay(args) == 0
+    receipt = __import__("json").loads(capsys.readouterr().out)
+    assert receipt["kept"] == 1 and receipt["rejected"] == 0
+    rec = __import__("json").loads(out.read_text().splitlines()[0])
+    assert rec["messages"][-1]["content"] == "GOOD"
+    assert "rejected" not in rec
+    # DPO replay (s=0)
+    out0 = tmp_path / "out" / "dpo.jsonl"
+    args0 = argparse.Namespace(ledger=str(ledger), out=str(out0), s=0,
+                               family=None, trace=False)
+    assert synth.cmd_replay(args0) == 0
+    receipt0 = __import__("json").loads(capsys.readouterr().out)
+    assert receipt0["rejected"] == 2 or receipt0["rejected"] == 1
+    rec0 = __import__("json").loads(out0.read_text().splitlines()[0])
+    assert rec0["messages"][-1]["content"] == "GOLD"
+    assert rec0["rejected"]["messages"][-1]["content"] == "BAD"
+    # trace replay (WP-2): reasoning prepended
+    outt = tmp_path / "out" / "trace.jsonl"
+    argst = argparse.Namespace(ledger=str(ledger), out=str(outt), s=1,
+                               family=None, trace=True)
+    assert synth.cmd_replay(argst) == 0
+    capsys.readouterr()
+    rect = __import__("json").loads(outt.read_text().splitlines()[0])
+    assert rect["messages"][-1]["content"] == "trace\n\nGOOD"
+    # ledger-stats report
+    args2 = argparse.Namespace(ledger=str(ledger), family=None)
+    assert synth.cmd_ledger_stats(args2) == 0
+    report = __import__("json").loads(capsys.readouterr().out)
+    assert report["rows"] == 2 and report["pass"] == 1
+    assert report["reject_buckets"] == {"CompileError": 1}
+    assert report["trace_coverage"] == 0.5

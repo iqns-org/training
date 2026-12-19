@@ -1442,17 +1442,51 @@ def synth_status(job: str) -> dict:
 @mcp.tool
 def synth_sample(url: str, model: str = "kandi", k: int = 4, limit: int = 50,
                  task: str | None = None, dataset: str | None = None,
-                 temperature: float = 0.8, max_tokens: int = 512) -> dict:
+                 temperature: float = 0.8, max_tokens: int = 512,
+                 ledger: str = "current") -> dict:
     """R4 student-side RFT: prompts from derived templates, completions
     from a served OpenAI-compatible endpoint, kept only if the fleet
     oracle accepts them (check_record per task family). The recursion
-    half: student output becomes data only through the verifier."""
+    half: student output becomes data only through the verifier.
+    WP-1: every completion (passer or reject) is appended to the
+    ledger tmp/synth/rft/ledger-<ledger>.jsonl with FULL text before
+    filtering — replay can rebuild any dataset with zero model calls."""
     return _synth_run(["sample", "--url", url, "--model", model,
                        "--k", str(k), "--limit", str(limit),
                        "--temperature", str(temperature),
-                       "--max-tokens", str(max_tokens)]
+                       "--max-tokens", str(max_tokens),
+                       "--ledger", ledger]
                       + (["--task", task] if task else [])
                       + (["--dataset", dataset] if dataset else []))
+
+
+@mcp.tool
+def synth_replay(ledger: str, out: str, s: int | None = 1,
+                 family: str | None = None, trace: bool = False) -> dict:
+    """WP-1 replay: rebuild a dataset from a sampling ledger WITHOUT
+    calling any model — the provenance guarantee. s=1 emits SFT rows
+    ({"messages"}), s=0 emits DPO pairs ({"messages","rejected"}),
+    s omitted emits everything. trace=True (WP-2) prepends the
+    teacher's reasoning to the assistant turn."""
+    argv = ["replay", "--ledger", ledger, "--out", out]
+    if s is not None:
+        argv += ["--s", str(s)]
+    if family:
+        argv += ["--family", family]
+    if trace:
+        argv += ["--trace"]
+    return _synth_run(argv)
+
+
+@mcp.tool
+def synth_ledger_stats(ledger: str, family: str | None = None) -> dict:
+    """WP-1 durable yield report from a ledger: per-family pass/reject
+    counts, reject buckets, trace coverage. No model, no oracle — the
+    grades are already in the rows."""
+    argv = ["ledger-stats", "--ledger", ledger]
+    if family:
+        argv += ["--family", family]
+    return _synth_run(argv)
 
 
 @mcp.tool
