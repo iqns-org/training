@@ -877,6 +877,63 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
     return {"error": "stage did not register within 60s"}
 
 
+@mcp.tool
+def convert_model(from_run: str, format: str = "gguf",
+                  provider: str = "runpod", max_runtime: int = 3600,
+                  max_cost: float | None = None, dry: bool = False,
+                  leg: str = "") -> dict:
+    """Convert a finished run's merged model to a deployable format. The
+    conversion surface, distinct from the generic submit_stage: `format`
+    names the TARGET (gguf today; awq/onnx/int8 ride submit_stage directly),
+    and the tool refuses an unwired format BEFORE any ledger row or pod.
+
+    gguf: converts the from-run's MERGED bf16/f32 dir to GGUF via the
+    STAGE_SPECS["gguf"] recipe (convert_gguf.py -> convert_hf_to_gguf.py +
+    llama-quantize, q4_k_m default). Converts from merges ONLY — an AWQ /
+    compressed-tensors input is refused (quant-of-a-quant, families law).
+    Non-blocking; track with job_status(). Stage outputs chain as the next
+    stage's from_run.
+
+    TOOLING CAVEAT: the gguf converter + quantizer live in the llama tree,
+    not the postproc image — the exec env must carry them (see the gguf
+    stage's tooling law). Until the engines/llama image is published, run
+    provider=local on a board with the tree; a runpod gguf stage would die
+    at 'convert_hf_to_gguf.py not found'."""
+    if format.strip().lower() != "gguf":
+        return {"status": "error",
+                "error": f"convert format {format!r} not wired yet "
+                         "(have: gguf; awq/onnx/int8 go via submit_stage)"}
+    holder: dict = {}
+    gate = threading.Event()
+
+    def _on_run_id(rid: str) -> None:
+        holder["run_id"] = rid
+        gate.set()
+
+    def _bg() -> None:
+        try:
+            holder["result"] = dispatch.submit_stage(
+                "gguf", from_run, provider=provider,
+                max_runtime=max_runtime, max_cost=max_cost, dry=dry,
+                leg=leg, on_run_id=_on_run_id)
+        except Exception as e:                          # noqa: BLE001
+            holder["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            gate.set()
+
+    threading.Thread(target=_bg, daemon=True, name="convert-model").start()
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if "run_id" in holder:
+            return {"run_id": holder["run_id"], "state": "submitted",
+                    "format": "gguf", "from_run": from_run}
+        if "error" in holder or "result" in holder:
+            return {"error": holder.get("error"),
+                    "result": holder.get("result")}
+        time.sleep(0.25)
+    return {"error": "conversion did not register within 60s"}
+
+
 def row_provider(run_id: str) -> str:
     row = next((r for r in _led().list() if r["run_id"] == run_id), None)
     return (row or {}).get("provider") or "runpod"

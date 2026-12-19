@@ -2069,6 +2069,24 @@ STAGE_SPECS = {
             # base at full precision; 10 never met a 4B qwen3.5 (registry:
             # awq untested on the hybrid — the pilot corrects this number)
             "min_vram": 16},
+     # GGUF CONVERSION — the documented STAGE_SPECS["gguf"] fill-in (the
+     # recipe model-engines parked here: carriers/llama-cpp.md §"GGUF
+     # production pipeline", README "recipe ownership = the training lane").
+     # Input = the merge stage's bf16/f32 dir; output = GGUF (+ quant) +
+     # convert_stats.json receipt. CPU workload (converter loads on cpu,
+     # llama-quantize is cpu) — same min_vram=0 audit finding as onnx/int8.
+     # TOOLING LAW: convert_hf_to_gguf.py + gguf-py + llama-quantize live in
+     # the llama tree, NOT in the postproc image; the exec env must carry
+     # them (IQ_GGUF_CONVERT / IQ_LLAMA_SRC / IQ_LLAMA_QUANTIZE, or the
+     # engines/llama image layout /opt/convert + PATH). Until that image is
+     # published (digests.json "llama": "no registry image yet"), run
+     # provider=local on a board with the tree (nano0 /home/me/llama/src).
+     # Converts from MERGES only — convert_gguf.py refuses compressed-tensors
+     # (AWQ) inputs (quant-of-a-quant is forbidden, families ruling).
+    "gguf": {"script": "convert_gguf.py",
+             "required": ["model.gguf", "convert_stats.json"],
+             "min_vram": 0,   # CPU workload — no VRAM floor (as onnx/int8)
+             "max_price_hr": 0.80},
     "serve-bench": {"script": "serve_bench.py",
                     "required": ["serve_bench.json"],
                     "gpu": True, "needs_dataset": False,
