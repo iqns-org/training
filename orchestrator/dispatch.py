@@ -1029,6 +1029,51 @@ def prepare_dataset(domain: str, mini: bool = False,
     return key, src, sha, lines, hold
 
 
+def build_rft_dataset(recipe: Path, ledger: str, out, s: int | None = 1,
+                      family: str | None = None) -> dict:
+    """WP-2 build step: rebuild an RFT dataset from a sampling ledger in the
+    format the recipe declares — ZERO model calls (the L2 replay guarantee).
+
+    The recipe's ``dataset_format`` selects the shape (never hard-coded):
+      - ``answer-sft`` (default): assistant turn = the answer only — the
+        student learns the output contract.
+      - ``trace-sft``: assistant turn = the teacher's reasoning + the answer
+        — the student learns the reasoning style. The oracle still grades
+        the ANSWER only (a trace that reasons well but answers wrong is a
+        reject); the trace is teaching material, never the gate.
+
+    Both shapes read the SAME ledger (WP-1 keeps reasoning + completion side
+    by side), so the recipe — not a per-run flag — picks the format. The
+    dataset lands at ``out``; point the recipe's ``datasets`` at it to train.
+    """
+    cfg = yaml.safe_load(Path(recipe).read_text())
+    fmt = str(cfg.get("dataset_format", "answer-sft")).strip().lower()
+    if fmt not in ("trace-sft", "answer-sft"):
+        raise ProviderError(
+            f"recipe dataset_format {fmt!r} is not a known format; "
+            f"use trace-sft or answer-sft")
+    cmd = [sys.executable, str(ROOT / "bin/synth"), "replay",
+           "--ledger", str(ledger), "--out", str(out)]
+    if s is not None:
+        cmd += ["--s", str(s)]
+    if family:
+        cmd += ["--family", family]
+    if fmt == "trace-sft":
+        cmd.append("--trace")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ProviderError(
+            f"synth replay failed (rc={r.returncode}): "
+            f"{(r.stderr or r.stdout).strip()[:300]}")
+    try:
+        receipt = json.loads(r.stdout) if r.stdout.strip() else {}
+    except json.JSONDecodeError:
+        receipt = {"raw": r.stdout.strip()[:300]}
+    receipt["dataset_format"] = fmt
+    receipt["recipe"] = str(recipe)
+    return receipt
+
+
 def render_config(recipe: Path, overrides: dict, dataset_name: str,
                   slug: str | None = None,
                   report: dict | None = None) -> str:

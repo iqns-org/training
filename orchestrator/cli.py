@@ -128,6 +128,17 @@ def cmd_submit(args):
                      and not res.get("error") else 1)
 
 
+def cmd_rft_build(args):
+    """WP-2: rebuild an RFT dataset from a ledger in the recipe's declared
+    dataset_format (trace-sft | answer-sft). Zero model calls."""
+    res = dispatch.build_rft_dataset(
+        resolve_recipe(args.recipe), args.ledger, Path(args.out),
+        s=args.s, family=args.family)
+    _print(res)
+    raise SystemExit(0 if res.get("rows") is not None and not res.get("error")
+                     else 1)
+
+
 def cmd_stage(args):
     res = dispatch.submit_stage(
         args.kind, args.from_run, base_model=args.base,
@@ -607,6 +618,20 @@ def build_parser():
                    help="capacity-wait seconds (default: $QTRAIN_MAX_WAIT "
                         "or 1800; 0 = fast-fail single wave)")
     s.set_defaults(func=cmd_submit)
+
+    s = sub.add_parser("rft-build", help="WP-2: rebuild an RFT dataset from "
+                        "a sampling ledger in the recipe's declared "
+                        "dataset_format (trace-sft|answer-sft) — zero model "
+                        "calls (L2 replay)")
+    s.add_argument("--recipe", required=True,
+                   help="recipe that declares dataset_format")
+    s.add_argument("--ledger", required=True,
+                   help="RFT ledger (path, or name under tmp/synth/rft)")
+    s.add_argument("--out", required=True, help="dataset file to write")
+    s.add_argument("--s", type=int, choices=(0, 1), default=1,
+                   help="grade filter: 1 = passers (SFT fuel), 0 = rejects")
+    s.add_argument("--family", help="restrict to one family prefix")
+    s.set_defaults(func=cmd_rft_build)
 
     s = sub.add_parser("stage", help="post-process a run's artifacts "
                         "(merge|onnx|int8) — $0 local K8s Jobs")

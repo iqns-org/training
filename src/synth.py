@@ -2181,6 +2181,14 @@ def cmd_sample(args):
             body = {"model": args.model, "messages": prompt,
                     "temperature": args.temperature,
                     "max_tokens": args.max_tokens}
+            # WP-2 trace lane: request the teacher's reasoning trace when the
+            # endpoint supports it. Passed through as reasoning_effort (the
+            # ir-generator.py call_llm convention); the response's
+            # reasoning_content/reasoning is captured into the ledger
+            # `reasoning` field (cmd_sample already does that). Endpoint-
+            # specific — a no-op where the endpoint ignores it.
+            if getattr(args, "reasoning_effort", None):
+                body["reasoning_effort"] = args.reasoning_effort
             if grammar:
                 body["response_format"] = {
                     "type": "structural_tag",
@@ -3802,6 +3810,13 @@ def main(argv=None):
     s.add_argument("--limit", type=int, default=50, help="max prompts")
     s.add_argument("--temperature", type=float, default=0.8)
     s.add_argument("--max-tokens", type=int, default=512)
+    s.add_argument("--reasoning-effort",
+                   help="WP-2 trace lane: request the teacher's reasoning "
+                        "trace (passed to the endpoint as reasoning_effort, "
+                        "per ir-generator.py call_llm). The response's "
+                        "reasoning_content is captured into the ledger "
+                        "`reasoning` field. Endpoint-specific — set per "
+                        "teacher; a no-op where unsupported.")
     s.add_argument("--task", help="filter by system (e.g. nl-to-ir)")
     s.add_argument("--out", help="derived root to read prompts from")
     s.add_argument("--dataset", help="also write "

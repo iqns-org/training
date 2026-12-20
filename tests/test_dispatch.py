@@ -77,6 +77,61 @@ def test_render_config_preference_lane(tmp_path):
     assert "datasets" not in out
 
 
+def _rft_ledger(tmp_path):
+    """A one-passer WP-1 ledger row: reasoning trace + completion + grade."""
+    p = tmp_path / "ledger-t.jsonl"
+    p.write_text(json.dumps({
+        "row_id": "abc", "prompt_hash": "p", "teacher_model": "t",
+        "endpoint": "u", "temperature": 0.8, "k_index": 0,
+        "reasoning": "THINKING", "completion": "ANSWER",
+        "s": 1, "why": "oracle pass", "family": "nl-to-ir",
+        "system": "nl-to-ir", "rec_id": "r1",
+        "prompt": [{"role": "system", "content": "s"},
+                   {"role": "user", "content": "u"}],
+        "gold": "ANSWER", "cycle_id": "t", "started": "x"}) + "\n")
+    return p
+
+
+def _rft_recipe(tmp_path, fmt=None):
+    r = tmp_path / f"rec-{fmt or 'default'}.yaml"
+    doc = {"base_model": "x"}
+    if fmt is not None:
+        doc["dataset_format"] = fmt
+    r.write_text(yaml.safe_dump(doc))
+    return r
+
+
+def test_build_rft_dataset_trace_vs_answer(tmp_path):
+    """WP-2: the recipe's dataset_format selects the SFT shape — trace-sft
+    prepends the teacher's reasoning, answer-sft (and the default) emits the
+    answer only. Same ledger, zero model calls (L2 replay)."""
+    ledger = _rft_ledger(tmp_path)
+    out = tmp_path / "trace.jsonl"
+    res = dispatch.build_rft_dataset(_rft_recipe(tmp_path, "trace-sft"),
+                                     str(ledger), out)
+    assert res["dataset_format"] == "trace-sft" and res["rows"] == 1
+    row = json.loads(out.read_text().splitlines()[0])
+    assert row["messages"][-1]["content"] == "THINKING\n\nANSWER"
+
+    out2 = tmp_path / "answer.jsonl"
+    res2 = dispatch.build_rft_dataset(_rft_recipe(tmp_path, "answer-sft"),
+                                      str(ledger), out2)
+    assert res2["dataset_format"] == "answer-sft"
+    row2 = json.loads(out2.read_text().splitlines()[0])
+    assert row2["messages"][-1]["content"] == "ANSWER"
+
+    out3 = tmp_path / "default.jsonl"
+    res3 = dispatch.build_rft_dataset(_rft_recipe(tmp_path), str(ledger), out3)
+    assert res3["dataset_format"] == "answer-sft"
+
+
+def test_build_rft_dataset_rejects_unknown_format(tmp_path):
+    ledger = _rft_ledger(tmp_path)
+    with pytest.raises(dispatch.ProviderError):
+        dispatch.build_rft_dataset(_rft_recipe(tmp_path, "bogus"),
+                                   str(ledger), tmp_path / "o.jsonl")
+
+
 def test_submit_dry_stages_objects(tmp_path, monkeypatch, fake_s3, recipe):
     monkeypatch.setattr(dispatch, "ROOT", tmp_path)
     # LANE DETERMINISM (81d85e fallout): the repo .env is now visible at
