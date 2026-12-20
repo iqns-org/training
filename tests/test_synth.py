@@ -834,6 +834,64 @@ def test_cmd_sample_batched_one_call(tmp_path, monkeypatch, capsys):
     assert stats["ledger"].endswith("ledger-current.jsonl")
 
 
+def test_cmd_sample_logprobs_into_ledger(tmp_path, monkeypatch, capsys):
+    """WP-4 rung 2 (KD soft targets): --logprobs asks the teacher for its
+    per-token logprob distribution + stores it in the ledger `logprobs`
+    field — the soft-target signal a student trains on, not hard labels.
+    The request body carries logprobs (+ top_logprobs width); the ledger
+    row carries the compacted per-token distribution."""
+    import argparse
+    import importlib.machinery as mach
+    import importlib.util
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "synth_lp", str(root / "src" / "synth.py"),
+        loader=mach.SourceFileLoader("synth_lp", str(root / "src" / "synth.py")))
+    synth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synth)
+
+    calls = []
+    lp_content = [{"token": "kb:a", "logprob": -0.25},
+                  {"token": "kb:p", "logprob": -1.5,
+                   "top_logprobs": [{"token": "kb:p", "logprob": -1.5},
+                                    {"token": "kb:q", "logprob": -3.0}]}]
+
+    def fake_http(url, body, timeout=None):
+        calls.append(dict(body))
+        n = body.get("n", 1)
+        return {"choices": [{"message": {"content": "kb:a kb:p kb:b"},
+                             "logprobs": {"content": lp_content}}
+                            for _ in range(n)]}
+    msgs = [{"role": "assistant", "content": "ctx"},
+            {"role": "user", "content": "say it"},
+            {"role": "assistant", "content": "kb:a kb:p kb:b"}]
+    rec = {"id": "derived/nl-to-ir/t1", "system": "nl-to-ir", "messages": []}
+    monkeypatch.setattr(synth, "http_json", fake_http)
+    monkeypatch.setattr(synth.check, "expansions", lambda r: [(msgs, None)])
+    monkeypatch.setattr(synth, "grade_completion",
+                        lambda rec, m, e, c: (True, "oracle pass"))
+    monkeypatch.setattr(synth, "TMP", tmp_path)
+    args = argparse.Namespace(url="http://fake/v1", model="m", k=1,
+                              limit=2, temperature=0.8, max_tokens=16,
+                              task=None, out=None, dataset=None,
+                              guided=False, logprobs=True, top_logprobs=2)
+    src = tmp_path / "scen"
+    src.mkdir()
+    (src / "t1.json").write_text(__import__("json").dumps(rec))
+    args.out = str(src)
+    assert synth.cmd_sample(args) == 0
+    # the request asked for the teacher's logprobs (+ the top-N width)
+    assert calls[0]["logprobs"] is True
+    assert calls[0]["top_logprobs"] == 2
+    # the ledger row carries the compacted teacher distribution
+    ledger = (tmp_path / "rft" / "ledger-current.jsonl").read_text()
+    lrows = [__import__("json").loads(l) for l in ledger.splitlines()]
+    assert len(lrows) == 1
+    lp = lrows[0]["logprobs"]
+    assert lp and lp[0]["token"] == "kb:a" and lp[0]["logprob"] == -0.25
+    assert lp[1]["top"] == [["kb:p", -1.5], ["kb:q", -3.0]]
+
+
 def test_ledger_records_rejects_full_text(tmp_path, monkeypatch, capsys):
     """WP-1 LAW: rejection is a grade, not a deletion. A reject row
     carries the FULL completion (no 1500-char cut) + the why bucket."""

@@ -2117,6 +2117,29 @@ def grade_completion(rec, messages, expected, completion):
         return False, f"{type(exc).__name__}: {str(exc)[:140]}"
 
 
+def _token_logprobs(choice):
+    """WP-4 rung 2: compact one choice's teacher logprobs into a KD-ready
+    list of {token, logprob} (+ top-N alternatives when the endpoint
+    returns them). None when no logprobs came back. OpenAI chat shape:
+    choices[i].logprobs is {"content": [{token, logprob, top_logprobs}]}
+    or a bare list — both land here."""
+    lp = choice.get("logprobs")
+    if isinstance(lp, dict):
+        lp = lp.get("content")
+    if not lp:
+        return None
+    out = []
+    for t in lp:
+        if not isinstance(t, dict):
+            continue
+        e = {"token": t.get("token"), "logprob": t.get("logprob")}
+        top = t.get("top_logprobs")
+        if top:
+            e["top"] = [[x.get("token"), x.get("logprob")] for x in top]
+        out.append(e)
+    return out or None
+
+
 def cmd_sample(args):
     if not args.url:
         print(json.dumps({"error": "sample needs --url <openai-endpoint>"}))
@@ -2189,6 +2212,12 @@ def cmd_sample(args):
             # specific — a no-op where the endpoint ignores it.
             if getattr(args, "reasoning_effort", None):
                 body["reasoning_effort"] = args.reasoning_effort
+            # WP-4 rung 2: KD soft targets — ask the teacher for its
+            # per-token logprob distribution (OpenAI/vLLM logprobs).
+            if getattr(args, "logprobs", False):
+                body["logprobs"] = True
+                if getattr(args, "top_logprobs", None):
+                    body["top_logprobs"] = args.top_logprobs
             if grammar:
                 body["response_format"] = {
                     "type": "structural_tag",
@@ -2215,6 +2244,10 @@ def cmd_sample(args):
                            or (c.get("message") or {}).get("reasoning")
                            or "")
                           for c in resp.get("choices") or []]
+                # WP-4 rung 2: the teacher's per-token logprobs, compacted
+                # — the KD soft-target signal stored per ledger row.
+                lp_lists = [_token_logprobs(c)
+                            for c in resp.get("choices") or []]
             except Exception as exc:
                 stats["errors"].append(str(exc)[:120])
                 continue
@@ -2223,6 +2256,7 @@ def cmd_sample(args):
                            ensure_ascii=False).encode()).hexdigest()
             for k_index, completion in enumerate(comps):
                 trace = traces[k_index] if k_index < len(traces) else ""
+                lp = lp_lists[k_index] if k_index < len(lp_lists) else None
                 fam = ("graph-" if "graph" in rec["id"]
                        else "") + rec["system"]
                 # WP-1: ledger row for EVERY completion, graded or not,
@@ -2242,6 +2276,7 @@ def cmd_sample(args):
                     "temperature": args.temperature,
                     "k_index": k_index,
                     "reasoning": trace,
+                    "logprobs": lp,
                     "completion": completion,
                     "s": 1 if ok else 0,
                     "why": why,
@@ -3817,6 +3852,15 @@ def main(argv=None):
                         "reasoning_content is captured into the ledger "
                         "`reasoning` field. Endpoint-specific — set per "
                         "teacher; a no-op where unsupported.")
+    s.add_argument("--logprobs", action="store_true",
+                   help="WP-4 rung 2 (KD soft targets): request the "
+                        "teacher's per-token logprobs + store them in the "
+                        "ledger `logprobs` field so a student can train on "
+                        "the teacher's distribution, not hard labels. "
+                        "Endpoint-specific — a no-op where unsupported.")
+    s.add_argument("--top-logprobs", type=int, default=None,
+                   help="with --logprobs: also keep the top-N alternative "
+                        "tokens per position (the soft-target width)")
     s.add_argument("--task", help="filter by system (e.g. nl-to-ir)")
     s.add_argument("--out", help="derived root to read prompts from")
     s.add_argument("--dataset", help="also write "
