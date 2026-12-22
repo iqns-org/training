@@ -852,7 +852,7 @@ Rollout blocked >60 min: pod jpqg6 ContainerCreating. Root causes, measured:
    refused minutes later; enP8p1s0 RX measured 0 MB/35s. k3s-agent nano0 flapping
    active->activating. WAN itself fine (registry-1.docker.io 401 in 0.8s).
 4. Identity/RBAC breakage (matches infra branch d032-identity, peer lane):
-   journalctl 14:18 — system:node:nano0 "cannot list configmaps" vllm-backends/
+   journalctl 14:18 — system:node:nano0 "cannot list configmaps" vmodelss/
    forgejo-runner-nano-config/rmcp-probe-config, "node: no relationship found";
    system:k3s-controller cannot list endpointslices; system:kube-proxy cannot list
    servicecidrs. Plus: pi00 k3s.service FAILED exit-code 13:56 (server was up
@@ -870,7 +870,7 @@ gone -> my rollout's re-pull ran ~1h but each attempt leaked extraction-staging
 snapshots: content dir 13G(13:39) -> 25.8G(14:13) -> 50.8G(14:52), / hit 96% ->
 DiskPressure 14:41 -> kubelet imageGC ate image records further and EVICTED
 everything on the node incl peer forgejo-runner + rmcp-probe-agent. The
-"vllm-backends not registered" FailedMounts were pre-heal node-auth churn
+"vmodelss not registered" FailedMounts were pre-heal node-auth churn
 (d032-identity + k3s 13:56 exit-code crash); heal confirmed 15:06 (runner 3/3
 Running, FailedMounts cease).
 Fix applied (mine to make: my rollout caused the leak; zero live containers on
