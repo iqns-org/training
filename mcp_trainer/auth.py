@@ -114,9 +114,15 @@ class BearerGate:
                         send, 403,
                         b'{"error":"catalog-only token: discovery methods only"}')
 
+                replayed = False
+
                 async def replay():
-                    return {"type": "http.request", "body": body,
-                            "more_body": False}
+                    nonlocal replayed
+                    if not replayed:
+                        replayed = True
+                        return {"type": "http.request", "body": body,
+                                "more_body": False}
+                    return await receive()
                 return await self.app(scope, replay, send)
         if not static_ok:
             if self.token:
