@@ -1,0 +1,80 @@
+name: publish mcp-model-trainer (amd64 lane)
+
+# Builds the pure-python trainer control plane onto the Forgejo registry
+# (quadra/mcp-model-trainer), mirroring model-bench's publish.yml: the
+# legacy .github workflow pushed ghcr.io and relied on a manual crane sync;
+# this lane keeps the release train git-driven. Tag-driven or dispatch.
+on:
+  push:
+    tags:
+      - 'mcp-model-trainer-v*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to build from (tag or branch)'
+        required: true
+        type: string
+      version:
+        description: 'Image version tag (e.g. v0.2.0); defaults to the tag name'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: amd64
+    timeout-minutes: 60
+    steps:
+      - name: Resolve version and ref
+        id: meta
+        env:
+          REF_INPUT: ${{ inputs.ref }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -eu
+          tag="${REF_INPUT:-$GITHUB_REF_NAME}"
+          version="${VERSION_INPUT:-}"
+          case "$tag" in
+            mcp-model-trainer-v*)
+              [ -n "$version" ] || version="v$(printf '%s' "$tag" | sed 's/^mcp-model-trainer-v//')"
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$tag" >> "$GITHUB_OUTPUT"
+          echo "service=mcp-model-trainer version=$version ref=$tag"
+
+      - name: Checkout, build and push
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          GIT_REF: ${{ steps.meta.outputs.ref }}
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -eu
+          [ -n "${VERSION:-}" ] || { echo "unsupported ref without version"; exit 1; }
+          command -v git >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git; } >/dev/null 2>&1
+          command -v docker >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq --no-install-recommends docker.io docker-buildx; } >/dev/null 2>&1
+          docker buildx prune -f --filter until=24h >/dev/null 2>&1 || true
+          docker image prune -af --filter until=24h >/dev/null 2>&1 || true
+          server="http://forgejo.cicd.svc.cluster.local:3000"
+          repo="${GITHUB_REPOSITORY:-quadra/model-trainer}"
+          registry="forgejo.cicd.svc.cluster.local:3000"
+          image="$registry/quadra/mcp-model-trainer"
+          if ! git clone --depth 1 --branch "$GIT_REF" "$server/$repo.git" src 2>/dev/null; then
+            rm -rf src; git clone "$server/$repo.git" src; git -C src checkout --detach "$GIT_REF"
+          fi
+          cd src
+          user="${REGISTRY_USER:-${GITHUB_ACTOR:-me}}"
+          token="${REGISTRY_TOKEN:-${GITHUB_TOKEN:-}}"
+          [ -n "$token" ] || { echo "no registry token available" >&2; exit 1; }
+          printf '%s' "$token" | docker login "$registry" --username "$user" --password-stdin
+          echo "=== building mcp-model-trainer -> $image:$VERSION (linux/amd64) ==="
+          docker buildx build --platform linux/amd64 --network=host \
+            -f images/mcp-trainer/Dockerfile \
+            -t "$image:$VERSION" -t "$image:latest" \
+            --load --provenance=false .
+          docker push "$image:$VERSION"
+          docker push "$image:latest"

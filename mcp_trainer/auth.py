@@ -14,6 +14,60 @@ from __future__ import annotations
 import hmac
 import os
 
+# ── OAuth catalog-probe admission (2026-12-27) ────────────────────────────
+# The fleet doorway presents its mcp-auth client_credentials JWT to list
+# MCP capabilities for /v1/mcps. Static service bearers keep full access;
+# a valid IdP JWT is admitted as CATALOG-ONLY: read-only MCP discovery
+# methods (initialize / */list / ping / notifications), never tools/call
+# or resource/prompt reads — least privilege for the probe identity.
+_OAUTH_ISSUER = os.environ.get("MCP_OAUTH_ISSUER", "https://idp.quadra.lan")
+_OAUTH_AUDIENCE = os.environ.get("MCP_OAUTH_AUDIENCE", "https://quadra.lan")
+_OAUTH_JWKS_URL = os.environ.get(
+    "MCP_OAUTH_JWKS_URL",
+    "http://mcp-auth.quadra.svc.cluster.local:3005/jwks")
+_CATALOG_METHODS = {
+    "initialize", "ping", "tools/list", "prompts/list", "resources/list",
+    "resources/templates/list", "notifications/initialized",
+    "notifications/cancelled",
+}
+_JWK_CLIENT = None
+_JWK_LOCK = __import__("threading").Lock()
+
+
+def _verify_oauth(token):
+    """Return True iff `token` is a valid mcp-auth JWT for this audience."""
+    global _JWK_CLIENT
+    import jwt as _jwt
+    with _JWK_LOCK:
+        if _JWK_CLIENT is None:
+            _JWK_CLIENT = _jwt.PyJWKClient(_OAUTH_JWKS_URL, cache_keys=True,
+                                           lifespan=300, timeout=5)
+        client = _JWK_CLIENT
+    try:
+        key = client.get_signing_key_from_jwt(token)
+        _jwt.decode(
+            token, key.key, algorithms=["RS256"], issuer=_OAUTH_ISSUER,
+            audience=_OAUTH_AUDIENCE, options={"require": ["exp"]})
+        return True
+    except Exception:
+        return False
+
+
+def _body_has_method(body, allowed):
+    import json as _json
+    try:
+        doc = _json.loads(body or b"{}")
+    except Exception:
+        return False
+    items = doc if isinstance(doc, list) else [doc]
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        method = item.get("method")
+        if method is not None and method not in allowed:
+            return False
+    return True
+
 
 class BearerGate:
     """Secure default: no token configured = deny everything (except
@@ -36,16 +90,41 @@ class BearerGate:
             # Per-run auth lives in the route handler (fail-closed): the
             # pod carries sha256(run_id|secret)[:32], never the global.
             return await self.app(scope, receive, send)
-        if self.token:
-            hdrs = dict(scope.get("headers") or [])
-            got = hdrs.get(b"authorization", b"").decode()
-            want = f"Bearer {self.token}"
-            if not hmac.compare_digest(got, want):
+        hdrs = dict(scope.get("headers") or [])
+        got = hdrs.get(b"authorization", b"").decode()
+        static_ok = bool(self.token) and got == f"Bearer {self.token}"
+        if not static_ok and got.startswith("Bearer "):
+            supplied = got[len("Bearer "):].strip()
+            if supplied.count(".") == 2 and _verify_oauth(supplied):
+                # Catalog-only admission (least privilege for the doorway
+                # probe identity): discovery methods only, never tools/call.
+                if path != "/mcp" and not path.startswith("/mcp/"):
+                    return await self._reply(
+                        send, 403, b'{"error":"catalog-only token"}')
+                body = b""
+                more = True
+                while more:
+                    msg = await receive()
+                    if msg.get("type") != "http.request":
+                        break
+                    body += msg.get("body", b"")
+                    more = msg.get("more_body", False)
+                if not _body_has_method(body, _CATALOG_METHODS):
+                    return await self._reply(
+                        send, 403,
+                        b'{"error":"catalog-only token: discovery methods only"}')
+
+                async def replay():
+                    return {"type": "http.request", "body": body,
+                            "more_body": False}
+                return await self.app(scope, replay, send)
+        if not static_ok:
+            if self.token:
                 return await self._reply(send, 401, b'{"error":"unauthorized"}')
-        elif not self.open:
-            return await self._reply(
-                send, 503, b'{"error":"auth not configured '
-                           b'(MCP_TRAINER_TOKEN missing; refuse-all mode)"}')
+            elif not self.open:
+                return await self._reply(
+                    send, 503, b'{"error":"auth not configured '
+                               b'(MCP_TRAINER_TOKEN missing; refuse-all mode)"}')
         return await self.app(scope, receive, send)
 
     async def _reply(self, send, code: int, body: bytes) -> None:
