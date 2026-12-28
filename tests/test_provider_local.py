@@ -1,5 +1,7 @@
 import json
 
+import yaml
+
 import pytest
 
 from orchestrator import storage
@@ -151,14 +153,24 @@ def test_gpu_offer_claims_dra_not_nvidia_limits(prov, monkeypatch):
     inst = p.launch("trainer-gpu", "img@sha256:x", "local-gpu-daddy.quadra",
                     gpu_count=2, env={})
     assert inst.status == "provisioning"
-    _, stdin = calls[0]
-    text = stdin.decode()
+    # First apply is the ResourceClaimTemplate (DRA v1 requires a named
+    # template; inline templates are rejected by the API).
+    rct = json.loads(calls[0][1].decode())
+    assert rct["kind"] == "ResourceClaimTemplate"
+    assert rct["spec"]["spec"]["devices"]["requests"][0]["exactly"] == {
+        "deviceClassName": "gpu.nvidia.com",
+        "allocationMode": "ExactCount", "count": 2}
+    # Second apply is the Job referencing that template.
+    job = yaml.safe_load(calls[1][1].decode())
+    assert job["kind"] == "Job"
+    psp = job["spec"]["template"]["spec"]
+    assert psp["resourceClaims"] == [{
+        "name": "gpu", "resourceClaimTemplateName": rct["metadata"]["name"]}]
+    assert psp["nodeSelector"]["kubernetes.io/hostname"] == "daddy.quadra"
+    assert psp["containers"][0]["resources"]["claims"] == [{"name": "gpu"}]
+    text = calls[1][1].decode()
     assert "nvidia.com/gpu" not in text          # the dead shape
-    assert "resourceClaims:" in text             # pod-level claim
-    assert "resource: gpu.nvidia.com" in text    # live deviceclass
-    assert "allocationCount: 2" in text          # gpu_count honoured
     assert "claims:" in text                     # container reference
-    assert "kubernetes.io/hostname: daddy.quadra" in text  # on-site 3090 node
 
 
 def test_pvc_lane_mounts_trainer_data_pvc(prov, monkeypatch):
@@ -166,7 +178,7 @@ def test_pvc_lane_mounts_trainer_data_pvc(prov, monkeypatch):
     p, calls = prov
     p.launch("trainer-pvc", "img@sha256:x", "local-gpu-daddy",
              env={"JOB_PAYLOAD_PATH": "/data/runs/r/payload.json"})
-    _, stdin = calls[0]
+    _, stdin = calls[-1]     # last apply is the Job (first = DRA template)
     text = stdin.decode()
     assert "persistentVolumeClaim:" in text
     assert "claimName: mcp-model-trainer-data" in text

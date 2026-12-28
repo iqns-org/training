@@ -26,6 +26,7 @@ node) by default; LOCAL_NODE overrides.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -307,6 +308,36 @@ class LocalProvider:
         gpus = self._discover_gpus()
         return gpus[0]["node"] if gpus else self.node
 
+    def _apply_claim_template(self, rct: dict) -> None:
+        if self.in_cluster:
+            body = json.dumps(rct).encode()
+            try:
+                self._api(
+                    "POST", f"/apis/resource.k8s.io/v1/namespaces/"
+                    f"{self.namespace}/resourceclaimtemplates", body=body)
+            except ProviderError as e:
+                # idempotent retry on the same job name: reuse existing
+                if "HTTP 409" not in str(e):
+                    raise
+        else:
+            self._kctl(["apply", "-f", "-"],
+                       stdin=json.dumps(rct).encode())
+
+    def _delete_claim_template(self, name: str) -> None:
+        if not name:
+            return
+        try:
+            if self.in_cluster:
+                self._api(
+                    "DELETE", f"/apis/resource.k8s.io/v1/namespaces/"
+                    f"{self.namespace}/resourceclaimtemplates/{name}")
+            else:
+                self._kctl(["-n", self.namespace, "delete",
+                            "resourceclaimtemplate", name, "--wait=false"],
+                           timeout=60)
+        except ProviderError:
+            pass                          # already gone = success
+
     # -- lifecycle -----------------------------------------------------------
     def launch(self, name: str, image: str, gpu_id: str, *, gpu_count: int = 1,
                cloud: str = "COMMUNITY", env: dict[str, str] | None = None,
@@ -322,17 +353,32 @@ class LocalProvider:
         # device returns to the pool automatically — no admin cleanup.
         gpu_block = ("resources:\n            claims:\n"
                      "              - name: gpu") if want_gpu else ""
+        gpu_class = os.environ.get("LOCAL_GPU_CLASS", "gpu.nvidia.com")
+        rct_name = ""
+        if want_gpu:
+            # Kubernetes DRA v1 PodResourceClaim references a
+            # ResourceClaimTemplate by name (inline templates are
+            # rejected with HTTP 422). The generated ResourceClaim is
+            # owned by the pod and deleted with it; the template is
+            # cleaned up in terminate().
+            rct_name = f"gpu-{hashlib.sha256(name.encode()).hexdigest()[:16]}"
+            rct = {
+                "apiVersion": "resource.k8s.io/v1",
+                "kind": "ResourceClaimTemplate",
+                "metadata": {"name": rct_name, "namespace": self.namespace},
+                "spec": {"spec": {"devices": {"requests": [{
+                    "name": "gpu",
+                    "exactly": {
+                        "deviceClassName": gpu_class,
+                        "allocationMode": "ExactCount",
+                        "count": max(1, int(gpu_count)),
+                    },
+                }]}}},
+            }
+            self._apply_claim_template(rct)
         resource_claims = (f"""      resourceClaims:
         - name: gpu
-          template:
-            spec:
-              devices:
-                requests:
-                  - name: gpu
-                    exactly:
-                      resource: {os.environ.get("LOCAL_GPU_CLASS",
-                                                "gpu.nvidia.com")}
-                      allocationCount: {max(1, int(gpu_count))}
+          resourceClaimTemplateName: {rct_name}
 """ if want_gpu else "")
         command_block = (f"command: {json.dumps(['sh', '-c', args])}"
                          if args else "")
@@ -386,6 +432,8 @@ class LocalProvider:
                         "--wait=false"], timeout=60)
         except ProviderError:
             pass                          # already gone = success
+        self._delete_claim_template(
+            f"gpu-{hashlib.sha256(name.encode()).hexdigest()[:16]}")
         return True
 
     # -- discovery -------------------------------------------------------------
