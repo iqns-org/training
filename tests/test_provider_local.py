@@ -36,11 +36,24 @@ def test_launch_builds_job_manifest(prov):
     assert inst.status == "provisioning"
     _, stdin = calls[0]
     text = stdin.decode()
-    assert "kind: Job" in text and "trainer-x" in text
-    assert "value: /data/runs/r/payload.json" in text
-    assert "sh" in text and "echo hi" in text
+    job = yaml.safe_load(text)
+    assert job["kind"] == "Job" and job["metadata"]["name"] == "trainer-x"
+    c = job["spec"]["template"]["spec"]["containers"][0]
+    assert {"name": "JOB_PAYLOAD_PATH",
+            "value": "/data/runs/r/payload.json"} in c["env"]
+    assert c["command"] == ["sh", "-c", "echo hi"]
     assert "/srv/mcps/trainer" in text          # lane hostPath
     assert "nvidia.com/gpu" not in text         # cpu offer, no gpu block
+
+
+def test_env_values_are_strings(prov):
+    p, calls = prov
+    p.launch("trainer-ints", "img@sha256:x", "local-cpu-x",
+             env={"DEADMAN_GRACE_S": 600, "N": "42"})
+    job = yaml.safe_load(calls[-1][1].decode())
+    env = {e["name"]: e["value"] for e in
+           job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env == {"DEADMAN_GRACE_S": "600", "N": "42"}
 
 
 def test_poll_maps_pod_phase(prov):

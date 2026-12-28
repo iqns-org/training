@@ -344,7 +344,7 @@ class LocalProvider:
                args: str | None = None, deadline_seconds: int = 14400,
                **_ignored) -> Instance:
         env_block = "\n".join(
-            f"            - name: {k}\n              value: {shlex.quote(str(v))}"
+            f"            - name: {k}\n              value: {json.dumps(str(v))}"
             for k, v in (env or {}).items())
         want_gpu = "gpu" in gpu_id
         # DRA, not nvidia.com/gpu limits (the deviceclass gpu.nvidia.com is
