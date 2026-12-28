@@ -144,7 +144,7 @@ def test_submit_dry_stages_objects(tmp_path, monkeypatch, fake_s3, recipe):
     (tmp_path / "tmp").mkdir()
     (tmp_path / "tmp/queer.jsonl").write_text("\n".join(['{"m":1}'] * 60))
     monkeypatch.setattr(dispatch.subprocess, "run", lambda *a, **k: None)
-    res = dispatch.submit("queer", recipe, mini=True, dry=True)
+    res = dispatch.submit("queer", recipe, mini=True, dry=True, provider="runpod")
     assert not res.get("error"), res
     assert res.get("dry")
     assert any(k.startswith("datasets/queer/") for k in fake_s3["put"])
@@ -178,7 +178,7 @@ def test_submit_fft_gate_dry(tmp_path, monkeypatch):
     r.write_text(yaml.safe_dump({"base_model": "Qwen/Qwen3.5-0.8B",
                                  "datasets": [{"path": "x"}]}))
     puts = _vol_puts(tmp_path, monkeypatch)
-    res = dispatch.submit("queer", r, mini=True, dry=True)
+    res = dispatch.submit("queer", r, mini=True, dry=True, provider="runpod")
     payload = json.loads(dict(puts)[f"runs/{res['run_id']}/payload.json"])
     assert "gate" in payload
     assert "model*.safetensors" in payload["gate"]["required_files"]
@@ -201,7 +201,7 @@ def test_submit_pair_dry(tmp_path, monkeypatch):
                                   "lora_target_modules": ["q_proj"],
                                   "datasets": [{"path": "x"}]}))
     puts = _vol_puts(tmp_path, monkeypatch)
-    res = dispatch.submit("queer", ra, pair=rb, mini=True, dry=True)
+    res = dispatch.submit("queer", ra, pair=rb, mini=True, dry=True, provider="runpod")
     assert not res.get("error"), res
     payload = json.loads(dict(puts)[f"runs/{res['run_id']}/payload.json"])
     names = [c["name"] for c in payload["configs"]]
@@ -246,7 +246,7 @@ def test_submit_pair_sequential_dry(tmp_path, monkeypatch):
                                   "datasets": [{"path": "x"}]}))
     puts = _vol_puts(tmp_path, monkeypatch)
     res = dispatch.submit("queer", ra, pair=rb, mini=True, dry=True,
-                          pair_mode="sequential")
+                          pair_mode="sequential", provider="runpod")
     assert not res.get("error"), res
     payload = json.loads(dict(puts)[f"runs/{res['run_id']}/payload.json"])
     cmd = payload["command"]
@@ -285,7 +285,7 @@ def test_submit_pair_slug_collision(tmp_path, monkeypatch):
                                   "lora_target_modules": ["q_proj"],
                                   "datasets": [{"path": "x"}]}))
     puts = _vol_puts(tmp_path, monkeypatch)
-    res = dispatch.submit("queer", ra, pair=rb, mini=True, dry=True)
+    res = dispatch.submit("queer", ra, pair=rb, mini=True, dry=True, provider="runpod")
     payload = json.loads(dict(puts)[f"runs/{res['run_id']}/payload.json"])
     names = [c["name"] for c in payload["configs"]]
     assert names[0] == "qwen3.5-0.8b" and names[1] == "qwen3.5-0.8b-2"
@@ -354,7 +354,7 @@ def test_guard_refuses_fla_batch_before_staging(tmp_path, monkeypatch,
                                  "lora_target_modules": ["q_proj"],
                                  "datasets": [{"path": "x"}]}))
     res = dispatch.submit("queer", r, mini=True, dry=True,
-                          overrides={"micro_batch_size": 2})
+                          overrides={"micro_batch_size": 2}, provider="runpod")
     assert res.get("error")
     row = dispatch.Ledger(tmp_path / "state" / "ledger.db").get(res["run_id"])
     assert "fla_batch" in row["error"] and "425e6c" in row["error"]
@@ -375,7 +375,7 @@ def test_guard_bypass_records_choice(tmp_path, monkeypatch, fake_s3):
                                  "datasets": [{"path": "x"}]}))
     res = dispatch.submit("queer", r, mini=True, dry=True,
                           overrides={"micro_batch_size": 2},
-                          force_guards=["fla_batch"])
+                          force_guards=["fla_batch"], provider="runpod")
     assert not res.get("error"), res
     row = dispatch.Ledger(tmp_path / "state" / "ledger.db").get(res["run_id"])
     spec = json.loads(row["spec_json"])
@@ -388,7 +388,7 @@ def test_mini_keeps_the_recipes_window(tmp_path, monkeypatch, recipe):
     sequence_len — forcing 256 under long corpora produced num_samples=0
     and step-0 death for BOTH pair legs. The recipe owns the window."""
     puts = _vol_puts(tmp_path, monkeypatch)
-    res = dispatch.submit("queer", recipe, mini=True, dry=True)
+    res = dispatch.submit("queer", recipe, mini=True, dry=True, provider="runpod")
     assert not res.get("error"), res
     payload = json.loads(dict(puts)[f"runs/{res['run_id']}/payload.json"])
     cfg = yaml.safe_load(payload["config_yaml"])
@@ -500,11 +500,11 @@ def test_unknown_keys_guard_catches_silent_drops(tmp_path, monkeypatch,
     r = tmp_path / "lied.yaml"
     r.write_text(recipe.read_text().replace(
         "sequence_len:", "chunks_per_batch: 8\nsequence_len:"))
-    res = dispatch.submit("queer", r, dry=True)
+    res = dispatch.submit("queer", r, dry=True, provider="runpod")
     assert res.get("error") and "unknown_keys" in res["error"], res
     assert "d90d9a" in res["error"]
     res2 = dispatch.submit("queer", r, dry=True,
-                           force_guards=["unknown_keys"])
+                           force_guards=["unknown_keys"], provider="runpod")
     assert not res2.get("error"), res2
     spec = json.loads(dispatch.Ledger(tmp_path / "state"
                                       / "ledger.db").get(
@@ -681,9 +681,9 @@ def test_gate_prices_the_runtime_worst_case(tmp_path, monkeypatch, recipe):
 
     monkeypatch.setattr(dispatch, "get_provider", lambda n: Stub())
     monkeypatch.setattr(dispatch, "_max_wait", lambda e: 0)
-    res = dispatch.submit("queer", recipe, max_runtime=374_400)  # 104 h
+    res = dispatch.submit("queer", recipe, max_runtime=374_400, provider="runpod")  # 104 h
     assert "QTRAIN_BUDGET" in str(res.get("error")), res
-    res2 = dispatch.submit("queer", recipe)     # default 1 h cap
+    res2 = dispatch.submit("queer", recipe, provider="runpod")     # default 1 h cap
     assert "QTRAIN_BUDGET" not in str(res2.get("error")), res2
     assert "capacity" in str(res2.get("error")).lower(), res2
 
@@ -699,7 +699,7 @@ def test_subset_is_stable_ranked_and_distinct_from_mini(tmp_path,
     rows = [json.dumps({"messages": [{"role": "user", "content": f"n{i}"}]})
             for i in range(200)]
     (tmp_path / "tmp/queer.jsonl").write_text("\n".join(rows))
-    r1 = dispatch.submit("queer", recipe, subset=40, dry=True)
+    r1 = dispatch.submit("queer", recipe, subset=40, dry=True, provider="runpod")
     assert not r1.get("error"), r1
     sub = tmp_path / "tmp/queer.sub40.jsonl"
     picked = sub.read_bytes()
@@ -708,7 +708,7 @@ def test_subset_is_stable_ranked_and_distinct_from_mini(tmp_path,
     spec = json.loads(dispatch.Ledger(tmp_path / "state" / "ledger.db")
                       .get(r1["run_id"])["spec_json"])
     assert spec["dataset_lines"] == n          # the count is the ROW's
-    r2 = dispatch.submit("queer", recipe, subset=40, dry=True)
+    r2 = dispatch.submit("queer", recipe, subset=40, dry=True, provider="runpod")
     assert sub.read_bytes() == picked          # deterministic, no resample
     # the slice is NOT positional: a first-40 window would contain only
     # rows 0..39 — rank selection provably reaches past them (and the
@@ -716,7 +716,7 @@ def test_subset_is_stable_ranked_and_distinct_from_mini(tmp_path,
     picked_lines = picked.decode().splitlines()
     assert any(ln not in rows[:50] for ln in picked_lines if ln.strip())
     # mini + subset together: refused
-    r3 = dispatch.submit("queer", recipe, mini=True, subset=40, dry=True)
+    r3 = dispatch.submit("queer", recipe, mini=True, subset=40, dry=True, provider="runpod")
     assert "subset" in str(r3.get("error")).lower(), r3
 
 
@@ -727,7 +727,7 @@ def test_unchanged_work_is_not_repurchased(tmp_path, monkeypatch, recipe):
     nothing (launch must proceed), dry rows never dup, retrain=True
     forces the re-roll."""
     puts = _vol_puts(tmp_path, monkeypatch)
-    r1 = dispatch.submit("queer", recipe, mini=True, dry=True)
+    r1 = dispatch.submit("queer", recipe, mini=True, dry=True, provider="runpod")
     assert not r1.get("error"), r1          # verified != done: never dup's
     payload = json.loads(dict(puts)[f"runs/{r1['run_id']}/payload.json"])
     wk = dispatch._work_key(r1["dataset_sha256"], [payload["config_yaml"]])
@@ -741,19 +741,19 @@ def test_unchanged_work_is_not_repurchased(tmp_path, monkeypatch, recipe):
         dispatch, "get_provider",
         lambda *a, **k: (_ for _ in ()).throw(
             dispatch.ProviderError("pool selection reached")))
-    res = dispatch.submit("queer", recipe, mini=True)
+    res = dispatch.submit("queer", recipe, mini=True, provider="runpod")
     assert "pool selection reached" in str(res.get("error")), res
     # artifacts on hand -> the SAME work answers with the receipt,
     # returning BEFORE the tripwire could fire
     d = tmp_path / "runs" / prior
     d.mkdir(parents=True, exist_ok=True)
     (d / "artifacts.tar.gz").write_bytes(b"weights")
-    res2 = dispatch.submit("queer", recipe, mini=True)
+    res2 = dispatch.submit("queer", recipe, mini=True, provider="runpod")
     assert res2["status"] == "unchanged" and res2["prior_run"] == prior
     row = led.get(res2["run_id"])
     assert row["state"] == "unchanged" and prior in row["error"]
     # retrain=True: deliberate re-roll trips the wire past the check
-    res3 = dispatch.submit("queer", recipe, mini=True, retrain=True)
+    res3 = dispatch.submit("queer", recipe, mini=True, retrain=True, provider="runpod")
     assert "pool selection reached" in str(res3.get("error")), res3
 
 
@@ -770,13 +770,13 @@ def test_window_guard_refuses_starved_dataset(tmp_path, monkeypatch):
     r.write_text(yaml.safe_dump({"base_model": "HuggingFaceTB/SmolLM2-360M",
                                  "adapter": "qlora", "sequence_len": 1024,
                                  "datasets": [{"path": "x"}]}))
-    res = dispatch.submit("queer", r, dry=True)
+    res = dispatch.submit("queer", r, dry=True, provider="runpod")
     assert res.get("error") and "window_starved" in res["error"], res
     row = dispatch.Ledger(tmp_path / "state" / "ledger.db").get(res["run_id"])
     assert "1ffca0" in row["error"]          # the refusal cites its burn
     # bypass proceeds (the operator, not the machine, owns the call)
     res2 = dispatch.submit("queer", r, dry=True,
-                           force_guards=["window_starved"])
+                           force_guards=["window_starved"], provider="runpod")
     assert not res2.get("error"), res2
 
 
@@ -795,7 +795,7 @@ def test_submit_volume_lane_dry(tmp_path, monkeypatch, recipe):
     puts = []
     monkeypatch.setattr(dispatch.storage, "vol_put",
                         lambda k, d: puts.append((k, d)))
-    res = dispatch.submit("queer", recipe, mini=True, dry=True)
+    res = dispatch.submit("queer", recipe, mini=True, dry=True, provider="runpod")
     assert res["lane"] == "volume" and res.get("dry")
     keys = [k for k, _ in puts]
     assert any(k.startswith("datasets/queer/") for k in keys)
@@ -1197,7 +1197,7 @@ def test_submit_lane_force_presign(tmp_path, monkeypatch, recipe, fake_s3):
     (tmp_path / "tmp/queer.jsonl").write_text("\n".join(['{"m":1}'] * 60))
     monkeypatch.setattr(dispatch.subprocess, "run", lambda *a, **k: None)
     res = dispatch.submit("queer", recipe, mini=True, dry=True,
-                          force_lane="presign")
+                          force_lane="presign", provider="runpod")
     assert res["lane"] == "presign"
 
 

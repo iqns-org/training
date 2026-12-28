@@ -34,7 +34,7 @@ from .models import TERMINAL
 LEDGER_DB = ROOT / "state" / "ledger.db"
 
 
-def lane_get(key: str, provider: str = "runpod") -> bytes | None:
+def lane_get(key: str, provider: str = "local") -> bytes | None:
     """Lane accessor mirroring dispatch's: host/local, volume, or presign."""
     if provider in ("local", "host"):
         return storage.host_get(key)
@@ -73,7 +73,7 @@ def verify_run(run_id: str | None = None, *, provider: str | None = None,
             return {"run_id": run_id, "ok": False,
                     "error": f"no such run in ledger: {run_id}"}
     spec = json.loads(row["spec_json"])
-    prov = provider or row.get("provider") or "runpod"
+    prov = provider or row.get("provider") or "local"
 
     checks: list[dict] = []
     payload = manifest = None

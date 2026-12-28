@@ -148,7 +148,7 @@ def test_preflight_reports_without_launching(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch, "get_provider", lambda name: Stub())
     monkeypatch.setattr(dispatch.storage, "vol_cfg", lambda: None)
     monkeypatch.setattr(dispatch, "ROOT", tmp_path)
-    out = dispatch.preflight("awq")
+    out = dispatch.preflight("awq", provider="runpod")
     assert out["candidates"] == [{"gpu": "A5000", "price_hr": 0.69,
                                   "vram_gb": 24}]     # B200 ceiling-culled
     assert out["estimate"] == round(0.69 * 45 / 60 * budget.MARGIN, 2)

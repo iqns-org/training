@@ -56,12 +56,76 @@ def test_poll_gone_is_terminated(monkeypatch):
     assert p.poll("me@mac00.quadra/nope").status == "terminated"
 
 
-def test_catalog_cpu_only(monkeypatch):
+def test_catalog_on_site_gpu_default(monkeypatch):
     monkeypatch.delenv("LOCAL_GPU_OFFER", raising=False)
     p = LocalProvider(ssh_host="me@mac00.quadra")
+    p._discover_gpus = lambda: [{"node": "daddy.quadra", "free": 1,
+                                 "total": 3, "vram_gb": 24,
+                                 "product": "RTX 3090",
+                                 "class": "gpu.nvidia.com"}]
     offers = p.catalog()
-    assert len(offers) == 1 and offers[0].price_hr == 0.0
+    # On-site GPU is the default compute (discovered DRA slice on daddy),
+    # listed before the CPU sentinel so training picks the GPU.
+    assert len(offers) == 2 and offers[0].price_hr == 0.0
+    assert offers[0].gpu_id == "local-gpu-daddy.quadra"
+    assert offers[0].vram_gb == 24
+    assert offers[1].gpu_id.startswith("local-cpu-")
     assert p.catalog(["nano"]) == []
+
+
+def test_catalog_gpu_offer_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("LOCAL_GPU_OFFER", "0")
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    offers = p.catalog()
+    assert len(offers) == 1 and offers[0].gpu_id.startswith("local-cpu-")
+
+
+def test_catalog_skips_allocated_gpus(monkeypatch):
+    monkeypatch.delenv("LOCAL_GPU_OFFER", raising=False)
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    p._discover_gpus = lambda: [{"node": "daddy.quadra", "free": 0,
+                                 "total": 3, "vram_gb": 24,
+                                 "product": "RTX 3090",
+                                 "class": "gpu.nvidia.com"}]
+    offers = p.catalog()
+    assert [o.gpu_id for o in offers] == ["local-cpu-me@mac00.quadra"]
+
+
+def test_discover_gpus_reads_slices_and_claims(monkeypatch):
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    monkeypatch.setenv("LOCAL_GPU_CLASS", "gpu.nvidia.com")
+    slices = {"items": [{"spec": {
+        "driver": "gpu.nvidia.com", "nodeName": "daddy.quadra",
+        "devices": [
+            {"name": "gpu-0", "attributes": {
+                "productName": {"string": "NVIDIA GeForce RTX 3090"}},
+             "capacity": {"memory": {"value": "24Gi"}}},
+            {"name": "gpu-1", "attributes": {
+                "productName": {"string": "NVIDIA GeForce RTX 3090"}},
+             "capacity": {"memory": {"value": "24Gi"}}}]}}]}
+    claims = {"items": [{"status": {"allocation": {"devices": {
+        "results": [{"pool": "daddy.quadra", "device": "gpu-0"}]}}}}]}
+    monkeypatch.setattr(LocalProvider, "in_cluster",
+                        property(lambda self: True))
+    p._json = lambda method, path: (slices if "resourceslices" in path
+                                    else claims)
+    gpus = p._discover_gpus()
+    assert len(gpus) == 1
+    g = gpus[0]
+    assert g["node"] == "daddy.quadra" and g["total"] == 2 and g["free"] == 1
+    assert g["vram_gb"] == 24
+    assert "RTX 3090" in g["product"]
+
+
+def test_lane_pvc_node_wins_over_worker(monkeypatch):
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    monkeypatch.setenv("LOCAL_LANE_PVC", "mcp-model-trainer-data")
+    monkeypatch.setattr(LocalProvider, "in_cluster",
+                        property(lambda self: True))
+    p._json = lambda method, path: {"metadata": {"annotations": {
+        "volume.kubernetes.io/selected-node": "daddy.quadra"}}}
+    assert p._lane_node() == "daddy.quadra"
+    assert p._node_for_job("local-gpu-other.quadra") == "daddy.quadra"
 
 
 def test_host_lane_direct_fs(tmp_path, monkeypatch):
@@ -84,7 +148,7 @@ def test_gpu_offer_claims_dra_not_nvidia_limits(prov, monkeypatch):
     monkeypatch.setenv("LOCAL_GPU_OFFER", "1")
     monkeypatch.delenv("LOCAL_NODE", raising=False)
     monkeypatch.delenv("LOCAL_GPU_CLASS", raising=False)
-    inst = p.launch("trainer-gpu", "img@sha256:x", "local-gpu-h",
+    inst = p.launch("trainer-gpu", "img@sha256:x", "local-gpu-daddy.quadra",
                     gpu_count=2, env={})
     assert inst.status == "provisioning"
     _, stdin = calls[0]
@@ -94,4 +158,17 @@ def test_gpu_offer_claims_dra_not_nvidia_limits(prov, monkeypatch):
     assert "resource: gpu.nvidia.com" in text    # live deviceclass
     assert "allocationCount: 2" in text          # gpu_count honoured
     assert "claims:" in text                     # container reference
-    assert "kubernetes.io/hostname: mac00.quadra" in text  # LOCAL_NODE default
+    assert "kubernetes.io/hostname: daddy.quadra" in text  # on-site 3090 node
+
+
+def test_pvc_lane_mounts_trainer_data_pvc(prov, monkeypatch):
+    monkeypatch.setenv("LOCAL_LANE_PVC", "mcp-model-trainer-data")
+    p, calls = prov
+    p.launch("trainer-pvc", "img@sha256:x", "local-gpu-daddy",
+             env={"JOB_PAYLOAD_PATH": "/data/runs/r/payload.json"})
+    _, stdin = calls[0]
+    text = stdin.decode()
+    assert "persistentVolumeClaim:" in text
+    assert "claimName: mcp-model-trainer-data" in text
+    assert "hostPath:" not in text
+    assert "mountPath: /data" in text

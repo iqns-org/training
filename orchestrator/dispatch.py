@@ -143,7 +143,7 @@ def _index_write(run_id: str, get_run, put_run, *, cost, price_hr,
         progress.append_index(
             progress.build_record(
                 run_id, man, row, provider=(row or {}).get("provider")
-                or "runpod", seconds=time.time() - started, cost=cost,
+                or "local", seconds=time.time() - started, cost=cost,
                 price_hr=price_hr, log_text=log), get_run, put_run)
     except Exception:                              # noqa: BLE001
         pass
@@ -434,6 +434,9 @@ def _train_pool(prov, gpus, tier, vol, ceiling, min_vram: int = 0):
     the capacity error so _wave_launch treats 'nothing fits right now'
     as retryable stock."""
     offers = prov.catalog(gpus, tier)
+    # A training leg needs a GPU; the local provider's $0 CPU sentinel
+    # (vram_gb=0) is for control-plane probes, never a training target.
+    offers = [o for o in offers if (o.vram_gb or 0) > 0]
     if vol:
         # network volumes exist only in the SECURE cloud; community
         # launches that ask for one 400 as "no instances available"
@@ -506,7 +509,7 @@ def _wave_launch(prov, offers_fn, *, name, image, env, lk, run_id, kind,
         delay = min(delay * 2, backoff_cap)
 
 
-def reap(provider: str = "runpod", *, grace: int | None = None,
+def reap(provider: str = "local", *, grace: int | None = None,
          dry: bool = False) -> dict:
     """Idempotent GPU hygiene (SPEC 14): terminate live pods that have NO
     ACTIVE TASK behind them. Rules, in order:
@@ -602,7 +605,7 @@ def relaunch(run_id: str, *, poll: int = 20, max_runtime: int = 4 * 3600,
     if row["state"] != "pending":
         return {"status": "error", "error": f"state={row['state']}, "
                 "not pending — nothing to relaunch"}
-    provider = row["provider"] or "runpod"
+    provider = row["provider"] or "local"
     spec = json.loads(row["spec_json"] or "{}")
     is_stage = row["kind"] == "stage"
     pod_id = ""
@@ -758,7 +761,7 @@ def relaunch(run_id: str, *, poll: int = 20, max_runtime: int = 4 * 3600,
                 result["terminate_error"] = str(e)
 
 
-def janitor_once(provider: str = "runpod", *, grace: int | None = None,
+def janitor_once(provider: str = "local", *, grace: int | None = None,
                  stale_after: int = 900, dry: bool = False) -> dict:
     """One idempotency sweep (SPEC 14): reap pods with no active task,
     then relaunch stale pending-but-unlaunched runs. Deliberately does
@@ -782,7 +785,7 @@ def janitor_once(provider: str = "runpod", *, grace: int | None = None,
     for row in led.list():
         if (row["state"] == "pending" and not row["instance_id"]
                 and row["created_at"] < cutoff
-                and (row["provider"] or "runpod") == provider):
+                and (row["provider"] or "local") == provider):
             if dry:
                 out["relaunched"].append({"run_id": row["run_id"],
                                           "dry": True})
@@ -802,7 +805,7 @@ def janitor_once(provider: str = "runpod", *, grace: int | None = None,
     for row in led.list():
         if (row["state"] not in ("provisioning", "running", "uploading")
                 or not row["instance_id"]
-                or (row["provider"] or "runpod") != provider):
+                or (row["provider"] or "local") != provider):
             continue
         try:
             spec = json.loads(row["spec_json"] or "{}")
@@ -1279,7 +1282,7 @@ def resume(run_id: str | None = None, poll: int = 30,
         return {"resumed": None, "note": "no open runs"}
     row = rows[-1]
     run_id = row["run_id"]
-    provider = row["provider"] or "runpod"
+    provider = row["provider"] or "local"
     inst_id = row["instance_id"]
     if row["state"] == "pending" and not inst_id:
         # staged but never launched (crash between staging and launch):
@@ -1564,7 +1567,7 @@ def _prior_work(led: Ledger, wk: str) -> dict | None:
 
 def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
            subset: int = 0,
-           overrides: dict | None = None, provider: str = "runpod",
+           overrides: dict | None = None, provider: str = "local",
            gpus: list[str] | None = None, tier: str | None = None,
            dry: bool = False, max_runtime: int = 3600,
            max_cost: float | None = None, poll: int = 20,
@@ -2435,7 +2438,7 @@ def budget_kind(kind: str) -> str:
 
 
 def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
-                 provider: str = "runpod", max_runtime: int = 3600,
+                 provider: str = "local", max_runtime: int = 3600,
                  max_cost: float | None = None, poll: int = 15,
                  dry: bool = False, max_price_hr: float | None = None,
                  max_wait: int | None = None,
@@ -2941,7 +2944,7 @@ def pipeline_report(kind: str | None = None) -> dict:
     }
 
 
-def preflight(kind: str = "train", *, provider: str = "runpod",
+def preflight(kind: str = "train", *, provider: str = "local",
               max_price_hr: float | None = None,
               max_runtime: int = 3600, pair: bool = False,
               pair_mode: str = "concurrent") -> dict:

@@ -52,7 +52,7 @@ def register(run_id: str, *, name: str | None = None,
     key = f"runs/{run_id}/artifacts.tar.gz"
     local = ROOT / "runs" / run_id / "artifacts.tar.gz"
     if not local.is_file():                   # fall back to the lane
-        provider = row["provider"] or "runpod"
+        provider = row["provider"] or "local"
         blob = (storage.host_get(key) if provider == "local"
                 else storage.vol_get(key))
         if blob is None:

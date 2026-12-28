@@ -26,7 +26,7 @@ from .providers import available_providers, get_provider
 
 
 def _provider(args) -> str:
-    return getattr(args, "provider", "runpod") or "runpod"
+    return getattr(args, "provider", "runpod") or "local"
 
 
 def _prov(args):
@@ -250,7 +250,7 @@ def cmd_metrics(args):
     if not row:
         _print({"error": f"no such run: {args.run_id}"})
         raise SystemExit(1)
-    prov = row["provider"] or "runpod"
+    prov = row["provider"] or "local"
     hist = prog.history(args.run_id, provider=prov)
     print(f"{args.run_id}  kind={row['kind']}  state={row['state']}  "
           f"provider={prov}")
@@ -510,7 +510,7 @@ def build_parser():
     p = argparse.ArgumentParser(prog="qtrain", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="command", required=True)
 
-    def prov_arg(s, default="runpod"):
+    def prov_arg(s, default="local"):
         s.add_argument("--provider", default=default, choices=available_providers())
 
     s = sub.add_parser("catalog", help="live GPU offers/prices")
@@ -644,7 +644,7 @@ def build_parser():
                         "from that leg's recipe; unknown/missing leg on "
                         "a pair input REFUSES with the choices")
     s.add_argument("--base", help="HF base model id (merge)")
-    s.add_argument("--provider", default="runpod",
+    s.add_argument("--provider", default="local",
                    choices=available_providers())
     s.add_argument("--dry", action="store_true")
     s.add_argument("--max-runtime", type=int, default=5400)

@@ -46,11 +46,11 @@ def _loads(raw):
         return None
 
 
-def status(run_id: str, provider: str = "runpod"):
+def status(run_id: str, provider: str = "local"):
     return _loads(lane_getter(provider)(f"runs/{run_id}/status.json"))
 
 
-def history(run_id: str, provider: str = "runpod", limit: int = 0):
+def history(run_id: str, provider: str = "local", limit: int = 0):
     blob = lane_getter(provider)(f"runs/{run_id}/progress.jsonl")
     if not blob:
         return []
@@ -171,7 +171,7 @@ def metrics_summary(log_text: str | None) -> dict:
 
 
 def build_record(run_id: str, manifest: dict, row: dict | None = None,
-                 *, provider: str = "runpod", seconds: float | None = None,
+                 *, provider: str = "local", seconds: float | None = None,
                  cost: float | None = None, price_hr: float | None = None,
                  log_text: str | None = None) -> dict:
     """One flat, UI-queryable rollup. Fixed keys, no nested blobs; the
@@ -238,7 +238,7 @@ def append_index(record: dict, get_run, put_run) -> None:
         pass
 
 
-def read_index(provider: str = "runpod", limit: int = 0) -> list[dict]:
+def read_index(provider: str = "local", limit: int = 0) -> list[dict]:
     try:
         blob = lane_getter(provider)(INDEX_KEY)
     except Exception:                              # noqa: BLE001
@@ -258,7 +258,7 @@ def read_index(provider: str = "runpod", limit: int = 0) -> list[dict]:
     return rows[-limit:] if limit else rows
 
 
-def reindex(provider: str = "runpod") -> dict:
+def reindex(provider: str = "local") -> dict:
     """Rebuild the lane index from locally kept copies (runs/*/manifest +
     run.log + ledger). Merge semantics: locally REBUILT records replace
     same-run_id lines (they carry parsed metrics); lane lines for runs this

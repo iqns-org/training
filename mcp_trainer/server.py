@@ -32,7 +32,7 @@ from .auth import BearerGate
 mcp = FastMCP(
     "trainer",
     instructions=(
-        "Automated LoRA/QLoRA/FFT fine-tuning on rented GPUs. Typical flow: "
+        "Automated LoRA/QLoRA/FFT fine-tuning on the on-site 3xGPU cluster (RunPod fallback). Typical flow: "
         "list_recipes -> gpu_catalog/preflight_report -> submit_training "
         "(returns run_id; pair= co-trains two models on one pod) -> "
         "run_progress/job_status (poll; heartbeat mid-run) -> artifacts "
@@ -611,7 +611,7 @@ def doc_resource(name: str) -> str:
     return p.read_text()
 
 
-def _lane_get(key: str, provider: str = "runpod") -> bytes | None:
+def _lane_get(key: str, provider: str = "local") -> bytes | None:
     if provider == "local":
         return storage.host_get(key)
     vol = storage.vol_cfg()
@@ -622,7 +622,7 @@ def _lane_get(key: str, provider: str = "runpod") -> bytes | None:
 
 @mcp.tool
 def gpu_catalog(gpus: list[str] | None = None, tier: str | None = None,
-                provider: str = "runpod") -> dict:
+                provider: str = "local") -> dict:
     """Live GPU offers, cheapest first. gpus: name filters (regex-ish
     substring); tier: 'community'|'secure'."""
     offers = get_provider(provider).catalog(gpus, tier)
@@ -657,7 +657,7 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
                     overrides: dict | None = None,
                     gpus: list[str] | None = None, tier: str | None = None,
                     max_runtime: int = 3600, max_cost: float | None = None,
-                    dry: bool = False, provider: str = "runpod",
+                    dry: bool = False, provider: str = "local",
                     pair: str | None = None,
                     pair_mode: str = "concurrent",
                     force_guards: list[str] | None = None,
@@ -670,7 +670,7 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
     full corpus is a $90 run: ~5.5K rows ~= $15, and the weekly delta
     chain tops up the distribution. mini and subset are mutually
     exclusive shapes (validation vs slice).
-    provider: runpod | local ($0 K8s Jobs).
+    provider: local ($0 on-site K8s Jobs) | runpod (cloud fallback).
     Budget: max_cost None = derived (runtime x rate); offers above the
     rate ceiling are never launched — waiting beats overbuying.
     Track with job_status(run_id).
@@ -811,7 +811,7 @@ def job_status(run_id: str) -> dict:
            "artifact_uri": row["artifact_uri"], "error": row["error"],
            "updated_at": row["updated_at"]}
     try:
-        prov = row["provider"] or "runpod"
+        prov = row["provider"] or "local"
         hb = _lane_get(f"runs/{run_id}/status.json", prov)
         if hb:
             out["heartbeat"] = json.loads(hb)
@@ -829,15 +829,15 @@ def job_status(run_id: str) -> dict:
 
 @mcp.tool
 def submit_stage(kind: str, from_run: str, base_model: str | None = None,
-                 provider: str = "runpod", max_runtime: int = 3600,
+                 provider: str = "local", max_runtime: int = 3600,
                  max_cost: float | None = None, dry: bool = False,
                  fresh_holdout: bool = False,
                  score_base: bool = False,
                  leg: str = "") -> dict:
     """Post-process a finished run: kind merge (needs base_model) | onnx
     | int8 | awq (GPU; calibrates on the source run's dataset). Cloud
-    (runpod) by default; provider=local is the opt-in $0 fallback (cpu
-    kinds only). Budget defaults are derived per stage (estimate = rate x
+    local (on-site 3xGPU K8s Jobs) by default; provider=runpod is the
+    cloud fallback. Budget defaults are derived per stage (estimate = rate x
     est-minutes x margin); the rate ceiling refuses oversized cards.
     Non-blocking; track with job_status(). Stage outputs chain as the
     next stage's from_run. fresh_holdout (holdout kind): re-split the
@@ -879,7 +879,7 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
 
 @mcp.tool
 def convert_model(from_run: str, format: str = "gguf",
-                  provider: str = "runpod", max_runtime: int = 3600,
+                  provider: str = "local", max_runtime: int = 3600,
                   max_cost: float | None = None, dry: bool = False,
                   leg: str = "") -> dict:
     """Convert a finished run's merged model to a deployable format. The
@@ -936,7 +936,7 @@ def convert_model(from_run: str, format: str = "gguf",
 
 def row_provider(run_id: str) -> str:
     row = next((r for r in _led().list() if r["run_id"] == run_id), None)
-    return (row or {}).get("provider") or "runpod"
+    return (row or {}).get("provider") or "local"
 
 
 @mcp.tool
@@ -972,7 +972,7 @@ def list_runs(limit: int = 20) -> dict:
 
 
 @mcp.tool
-def list_pods(provider: str = "runpod") -> dict:
+def list_pods(provider: str = "local") -> dict:
     """Live provider instances (capacity census; compare with list_runs)."""
     return {"pods": [{"id": i.id, "status": i.status, "name": i.name,
                       "gpu": i.gpu_type, "price_hr": i.price_hr}
@@ -980,14 +980,14 @@ def list_pods(provider: str = "runpod") -> dict:
 
 
 @mcp.tool
-def terminate_pod(instance_id: str, provider: str = "runpod") -> dict:
+def terminate_pod(instance_id: str, provider: str = "local") -> dict:
     """Force-terminate one instance (budget emergency / orphan cleanup)."""
     return {"id": instance_id,
             "terminated": get_provider(provider).terminate(instance_id)}
 
 
 @mcp.tool
-def doctor(provider: str = "runpod") -> dict:
+def doctor(provider: str = "local") -> dict:
     """Orphan sweep: live pods with no ledger claim (billable leaks)."""
     live = {i.id: i for i in get_provider(provider).list_instances()}
     claimed = {r["instance_id"] for r in _led().list()
@@ -1125,7 +1125,7 @@ def progress_resource(run_id: str) -> str:
 
 
 @mcp.tool
-def reap_pods(provider: str = "runpod", dry: bool = True) -> dict:
+def reap_pods(provider: str = "local", dry: bool = True) -> dict:
     """Idempotency hygiene: terminate live GPUs with no active task
     behind them (terminal claims, stale run-suffix pods). DRY by
     default; only pods OUR naming scheme made (kind-first train-/awq/…,
@@ -1136,7 +1136,7 @@ def reap_pods(provider: str = "runpod", dry: bool = True) -> dict:
 
 
 @mcp.tool
-def janitor_pass(provider: str = "runpod", dry: bool = True) -> dict:
+def janitor_pass(provider: str = "local", dry: bool = True) -> dict:
     """One idempotency sweep: reap stray pods, relaunch stale
     never-launched runs, and HEAL open rows past their pod deadline
     (harvest a terminal lane, else fail the row + terminate its zombie
@@ -1146,7 +1146,7 @@ def janitor_pass(provider: str = "runpod", dry: bool = True) -> dict:
 
 
 @mcp.tool
-def preflight_report(kind: str = "train", provider: str = "runpod",
+def preflight_report(kind: str = "train", provider: str = "local",
                      max_price_hr: float | None = None,
                      max_runtime: int = 3600,
                      pair: bool = False,
@@ -1167,7 +1167,7 @@ def preflight_report(kind: str = "train", provider: str = "runpod",
 
 
 @mcp.tool
-def budget_report(provider: str = "runpod") -> dict:
+def budget_report(provider: str = "local") -> dict:
     """Spend visibility: live balance, open-run projections vs the cap,
     per-kind observed medians (self-calibrated from real runs)."""
     from orchestrator import budget as bud
@@ -1232,7 +1232,7 @@ def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
 
 
 @mcp.tool
-def rebuild_run_index(provider: str = "runpod") -> dict:
+def rebuild_run_index(provider: str = "local") -> dict:
     """Rebuild runs/index.jsonl on the PVC lane from locally kept copies
     (manifests + run.log + ledger). Idempotent; preserves index lines for
     runs this controller never held. The UI's list view is that one
@@ -2100,7 +2100,7 @@ async def _pod_stop(request):
             and not row.get("instance_id"):
         return _JSONResponse({"stopped": None,
                               "note": f"already terminal ({row['state']})"})
-    provider = (row or {}).get("provider") or "runpod"
+    provider = (row or {}).get("provider") or "local"
     # _pod_name contract (SPEC 14b): names END with run_id[-8:] (kind
     # prefix + hint before it) — reap/doctor map by that tail, so this
     # route must too. startswith on run_id[:8] matches NOTHING.
