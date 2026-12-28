@@ -1207,7 +1207,8 @@ def lane_hygiene(bad_shas: list[str] | None = None,
 
 @mcp.tool
 def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
-                 max_tokens: int = 64, limit: int | None = None) -> dict:
+                 max_tokens: int = 64, limit: int | None = None,
+                 bench_file: str | None = None) -> dict:
     """Question-matrix benchmark against OpenAI-compatible endpoints
     (identity/feeling/voice/instruction/json/world + rule checks, TTFT +
     tok/s from the stream, models auto-discovered via /v1/models).
@@ -1218,8 +1219,13 @@ def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
     from orchestrator import bench
     cfg = {"urls": urls, "repeats": repeats, "timeout": timeout,
            "max_tokens": max_tokens}
+    if bench_file:
+        body = json.loads(Path(bench_file).read_text())
+        cfg["questions"] = body.get("questions") or bench.DEFAULT_QUESTIONS
+        if body.get("repeats"):
+            cfg["repeats"] = body["repeats"]
     if limit is not None and int(limit) > 0:
-        qs = bench.suite_questions() or bench.DEFAULT_QUESTIONS
+        qs = cfg.get("questions") or bench.suite_questions() or bench.DEFAULT_QUESTIONS
         cfg["questions"] = qs[: int(limit)]
     rows = bench.run(cfg)
     return {"table": bench.table(rows), "rows": rows}
