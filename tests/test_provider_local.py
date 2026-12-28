@@ -43,7 +43,8 @@ def test_launch_builds_job_manifest(prov):
             "value": "/data/runs/r/payload.json"} in c["env"]
     assert c["command"] == ["sh", "-c", "echo hi"]
     assert "/srv/mcps/trainer" in text          # lane hostPath
-    assert "nvidia.com/gpu" not in text         # cpu offer, no gpu block
+    assert "resourceClaims" not in text         # cpu offer, no gpu block
+    assert "resources" not in c
 
 
 def test_env_values_are_strings(prov):
@@ -180,10 +181,14 @@ def test_gpu_offer_claims_dra_not_nvidia_limits(prov, monkeypatch):
     assert psp["resourceClaims"] == [{
         "name": "gpu", "resourceClaimTemplateName": rct["metadata"]["name"]}]
     assert psp["nodeSelector"]["kubernetes.io/hostname"] == "daddy.quadra"
+    assert {"key": "nvidia.com/gpu", "operator": "Exists",
+            "effect": "NoSchedule"} in psp["tolerations"]
     assert psp["containers"][0]["resources"]["claims"] == [{"name": "gpu"}]
-    text = calls[1][1].decode()
-    assert "nvidia.com/gpu" not in text          # the dead shape
-    assert "claims:" in text                     # container reference
+    # No legacy nvidia.com/gpu *limit* (the dead shape); the only mention
+    # is the tolerated GPU node taint.
+    assert "resources" in psp["containers"][0]
+    assert "limits" not in psp["containers"][0]["resources"]
+    assert psp["containers"][0]["resources"].get("claims") == [{"name": "gpu"}]
 
 
 def test_pvc_lane_mounts_trainer_data_pvc(prov, monkeypatch):

@@ -57,6 +57,10 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
       nodeSelector: {{kubernetes.io/hostname: {node}}}
       containers:
         - name: job
@@ -132,6 +136,9 @@ class LocalProvider:
         """Translate the kubectl-shaped calls this provider makes onto the
         Kubernetes REST API (stdlib urllib only — no kubectl binary)."""
         ns = self.namespace
+        while args[:1] == ["-n"] and len(args) >= 2:
+            ns = args[1]
+            args = args[2:]
         if args[:2] == ["apply", "-f"]:
             raw_manifest = _STDIN_HOLDER[0]
             manifest = (yaml.safe_load(raw_manifest) if raw_manifest
