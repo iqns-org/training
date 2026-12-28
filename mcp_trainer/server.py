@@ -1207,15 +1207,20 @@ def lane_hygiene(bad_shas: list[str] | None = None,
 
 @mcp.tool
 def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
-                 max_tokens: int = 64) -> dict:
+                 max_tokens: int = 64, limit: int | None = None) -> dict:
     """Question-matrix benchmark against OpenAI-compatible endpoints
     (identity/feeling/voice/instruction/json/world + rule checks, TTFT +
     tok/s from the stream, models auto-discovered via /v1/models).
+    limit caps the merged suite to the first N questions (bounded stage
+    cost; None = the full merged corpora suite).
     Returns a markdown table + raw rows — run it on the facade URL to
     cover every model behind the router in one pass."""
     from orchestrator import bench
     cfg = {"urls": urls, "repeats": repeats, "timeout": timeout,
            "max_tokens": max_tokens}
+    if limit is not None and int(limit) > 0:
+        qs = bench.suite_questions() or bench.DEFAULT_QUESTIONS
+        cfg["questions"] = qs[: int(limit)]
     rows = bench.run(cfg)
     return {"table": bench.table(rows), "rows": rows}
 
