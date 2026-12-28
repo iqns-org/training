@@ -1593,7 +1593,7 @@ def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
     kd_temperature: KD softmax temperature (lower = sharper weights).
     teacher_key defaults to env GROQ_API_KEY. out defaults to
     generate/derived/distill under $CORPORA_DIR."""
-    argv = ["distill", prompts, "--teacher-url", teacher_url,
+    argv = [prompts, "--teacher-url", teacher_url,
             "--teacher-model", teacher_model, "--k", str(k),
             "--temperature", str(temperature),
             "--max-tokens", str(max_tokens), "--seed", str(seed),
