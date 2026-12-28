@@ -8,6 +8,7 @@ COPY pyproject.toml README.md ./
 COPY orchestrator/ ./orchestrator/
 COPY agent/ ./agent/
 COPY src/ ./src/
+COPY postproc/ ./postproc/
 COPY bin/ ./bin/
 COPY mcp_trainer/ ./mcp_trainer/
 
