@@ -14,6 +14,19 @@ def test_primitives():
     assert bench.score("none", "whatever") == "—"
 
 
+def test_semantic_check_controlled_nl_and_lint():
+    q = {"id": "s1", "prompt": "explain", "check": "semantic",
+         "expected_terms": ["Alpha", "b"], "forbid_regex": r"\bMATCH\s+IN\b"}
+    assert bench.score("semantic", "The graph derives: Alpha; b.", q) == "PASS"
+    assert bench.score("semantic", "The graph derives: Alpha.", q) == "FAIL"
+    assert bench.score("semantic", "MATCH IN <urn:kb:world> { }", q) == "FAIL"
+    bad = {"id": "s2", "prompt": "p", "check": "semantic"}
+    assert any("semantic" in e for e in bench.lint_suite([bad]))
+    bad2 = {"id": "s3", "prompt": "p", "check": "semantic",
+            "expected_terms": ["x"], "forbid_regex": "("}
+    assert any("forbid_regex" in e for e in bench.lint_suite([bad2]))
+
+
 def test_not_composition():
     assert bench.score("not:contains:kandi", "nope") == "PASS"
     assert bench.score("not:contains:kandi", "I am Kandi") == "FAIL"

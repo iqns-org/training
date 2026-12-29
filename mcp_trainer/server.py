@@ -53,7 +53,7 @@ def _led() -> Ledger:
 # Every law here has a run-id or commit citation — no vibes. Keep in
 # sync with SPEC; the pinned tests (test_mcp_server) fail if a law
 # leaves the surface.
-@mcp.resource("trainer://laws")
+@mcp.resource("trainer://laws", title="Fleet Laws", description="Operational laws of the training fleet.")
 def laws_resource() -> str:
     """Operational laws of the training fleet, machine-readable."""
     return """\
@@ -387,25 +387,25 @@ def _budget_resync() -> None:
     budget.RESERVE = float(os.environ.get("QTRAIN_RESERVE", "2.0"))
 
 
-@mcp.tool(title="Fleet Settings")
+@mcp.tool(title="Fleet Settings", annotations={"readOnlyHint": True})
 def fleet_settings() -> dict:
     """Read current values and provenance of all remote-tunable fleet knobs before set_knob."""
     return fleet_settings_impl()
 
 
-@mcp.tool(title="Knob Set")
+@mcp.tool(title="Knob Set", annotations={"readOnlyHint": False})
 def knob_set(name: str, value) -> dict:
     """Set a whitelisted runtime knob (audited, process-lifetime; money caps down-only, floors up-only)."""
     return set_knob_impl(name, value)
 
 
-@mcp.tool(title="Pipeline Report")
+@mcp.tool(title="Pipeline Report", annotations={"readOnlyHint": True})
 def pipeline_report(kind: str | None = None) -> dict:
     """Read declared pipeline defaults, stage gates, and estimate bases before tuning or costing a stage."""
     return dispatch.pipeline_report(kind)
 
 
-@mcp.resource("trainer://versions")
+@mcp.resource("trainer://versions", title="Surface Versions", description="Runtime truth of this MCP surface.")
 def versions_resource() -> str:
     """Runtime truth of this surface: banner + pinned laws present."""
     return (f"mcp-trainer {__version__}; laws resource present; "
@@ -470,7 +470,7 @@ def _live_state(skip_network: bool = False) -> dict:
     return out
 
 
-@mcp.resource("trainer://state")
+@mcp.resource("trainer://state", title="Live Fleet State", description="Live snapshot of runs, budget, pods, lane, and events.")
 def state_resource() -> str:
     """THE bootstrap read: live snapshot of money, open/recent runs,
     provider balance + pod counts, lane capacity pressure, last fleet
@@ -479,14 +479,14 @@ def state_resource() -> str:
     return json.dumps(_live_state(), indent=1, default=str)
 
 
-@mcp.resource("trainer://budget")
+@mcp.resource("trainer://budget", title="Budget State", description="Caps, balance, projections, and observed runtimes.")
 def budget_resource() -> str:
     """Live money face: caps, knobs, balance, open projections, per-kind
     observed medians (same object as the budget_report tool)."""
     return json.dumps(budget_report(), indent=1, default=str)
 
 
-@mcp.resource("trainer://capacity")
+@mcp.resource("trainer://capacity", title="GPU Capacity", description="Live GPU offers by VRAM class and provider roster.")
 def capacity_resource() -> str:
     """Live compute census per VRAM class (cheapest/hr + count + secure
     flag) + the provider roster. GPU-agnostic by face: runpod offers are
@@ -517,7 +517,7 @@ def capacity_resource() -> str:
     return json.dumps(out, indent=1)
 
 
-@mcp.resource("trainer://lane")
+@mcp.resource("trainer://lane", title="Lane Report", description="Read-only storage usage, headroom, and cleanup plan.")
 def lane_resource() -> str:
     """Live storage-lane report (read-only face of `qtrain space`):
     usage vs declared cap + source, headroom verdict, proven-junk plan,
@@ -527,7 +527,7 @@ def lane_resource() -> str:
     return json.dumps(hygiene.space(), indent=1, default=str)
 
 
-@mcp.resource("trainer://runs/{run_id}/log")
+@mcp.resource("trainer://runs/{run_id}/log", title="Run Log", description="Training log tail for one run.")
 def log_resource(run_id: str) -> str:
     """Training log tail as a subscribable resource (mirrors the
     job_logs tool, 200 lines)."""
@@ -554,7 +554,7 @@ DOC_PURPOSE = {
 }
 
 
-@mcp.resource("trainer://docs")
+@mcp.resource("trainer://docs", title="Design Docs", description="Index of readable design docs.")
 def docs_index_resource() -> str:
     """Index of design docs an agent may read deeper through
     trainer://docs/<name>, each with its purpose."""
@@ -567,7 +567,7 @@ def docs_index_resource() -> str:
     return json.dumps({"docs": rows}, indent=1)
 
 
-@mcp.resource("trainer://docs/{name}")
+@mcp.resource("trainer://docs/{name}", title="Design Doc", description="One design doc by name.")
 def doc_resource(name: str) -> str:
     """One design doc (markdown). Refuses traversal, non-md, and >256 KB."""
     p = (ROOT / "docs" / name).resolve()
@@ -589,7 +589,7 @@ def _lane_get(key: str, provider: str = "local") -> bytes | None:
 
 # ------------------------------------------------------------------ tools
 
-@mcp.tool(title="Gpu Catalog")
+@mcp.tool(title="Gpu Catalog", annotations={"readOnlyHint": True})
 def gpu_catalog(gpus: list[str] | None = None, tier: str | None = None,
                 provider: str = "local") -> dict:
     """List live GPU offers, cheapest first, optionally filtered by name patterns and tier."""
@@ -600,7 +600,7 @@ def gpu_catalog(gpus: list[str] | None = None, tier: str | None = None,
                        for o in offers[:20]]}
 
 
-@mcp.tool(title="List Recipes")
+@mcp.tool(title="List Recipes", annotations={"readOnlyHint": True})
 def list_recipes(domain: str | None = None) -> dict:
     """List available training recipes, optionally filtered to one domain."""
     out = []
@@ -617,7 +617,7 @@ def list_recipes(domain: str | None = None) -> dict:
     return {"recipes": out}
 
 
-@mcp.tool(title="Submit Training")
+@mcp.tool(title="Submit Training", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
 def submit_training(domain: str, recipe: str, mini: bool = True,
                     subset: int = 0,
                     overrides: dict | None = None,
@@ -675,7 +675,7 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
     return {"error": "staging did not register a run within 240s"}
 
 
-@mcp.tool(title="Recipe Report")
+@mcp.tool(title="Recipe Report", annotations={"readOnlyHint": True})
 def recipe_report(recipe: str, pair: str | None = None,
                   overrides: dict | None = None) -> dict:
     """Read resolved recipe guidance, guard refusals, advisories, and bypass codes before overriding."""
@@ -703,7 +703,7 @@ def recipe_report(recipe: str, pair: str | None = None,
             "knob_guide": dispatch.KNOB_GUIDE}
 
 
-@mcp.tool(title="Dataset Metrics")
+@mcp.tool(title="Dataset Metrics", annotations={"readOnlyHint": True})
 def dataset_metrics(domain: str = "", path: str = "", recipe: str = "",
                     limit: int = 5000) -> dict:
     """Measure dataset shape + chars/4 trainable share + loss-mask verdict before submitting."""
@@ -747,7 +747,7 @@ def _run_log_text(run_id: str, row: dict | None = None) -> str | None:
     return raw.decode(errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
 
 
-@mcp.tool(title="Training Metrics")
+@mcp.tool(title="Training Metrics", annotations={"readOnlyHint": True})
 def training_metrics(run_id: str, tail: int = 0) -> dict:
     """Read exact tokens/trainable share, loss, grad_norm, lr from run.log; warns on context_as_target."""
     from orchestrator import metrics
@@ -767,7 +767,7 @@ def training_metrics(run_id: str, tail: int = 0) -> dict:
     return out
 
 
-@mcp.tool(title="Job Status")
+@mcp.tool(title="Job Status", annotations={"readOnlyHint": True})
 def job_status(run_id: str) -> dict:
     """Read one run's ledger state, live heartbeat, terminal manifest, and exact tokens/trainable metrics; poll until done."""
     row = next((r for r in _led().list()
@@ -800,7 +800,7 @@ def job_status(run_id: str) -> dict:
     return out
 
 
-@mcp.tool(title="Submit Stage")
+@mcp.tool(title="Submit Stage", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
 def submit_stage(kind: str, from_run: str, base_model: str | None = None,
                  provider: str = "local", max_runtime: int = 3600,
                  max_cost: float | None = None, dry: bool = False,
@@ -838,7 +838,7 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
     return {"error": "stage did not register within 60s"}
 
 
-@mcp.tool(title="Convert Model")
+@mcp.tool(title="Convert Model", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
 def convert_model(from_run: str, format: str = "gguf",
                   provider: str = "local", max_runtime: int = 3600,
                   max_cost: float | None = None, dry: bool = False,
@@ -884,7 +884,7 @@ def row_provider(run_id: str) -> str:
     return (row or {}).get("provider") or "local"
 
 
-@mcp.tool(title="Job Logs")
+@mcp.tool(title="Job Logs", annotations={"readOnlyHint": True})
 def job_logs(run_id: str, tail: int = 100) -> dict:
     """Read the last N lines of a run's training log from local disk or the lane."""
     local = ROOT / "runs" / run_id / "run.log"
@@ -897,7 +897,7 @@ def job_logs(run_id: str, tail: int = 100) -> dict:
     return {"run_id": run_id, "lines": lines[-tail:]}
 
 
-@mcp.tool(title="List Runs")
+@mcp.tool(title="List Runs", annotations={"readOnlyHint": True})
 def list_runs(limit: int = 20) -> dict:
     """List recent runs from the lane index, falling back to the local ledger."""
     try:
@@ -914,7 +914,7 @@ def list_runs(limit: int = 20) -> dict:
                      for r in rows]}
 
 
-@mcp.tool(title="List Pods")
+@mcp.tool(title="List Pods", annotations={"readOnlyHint": True})
 def list_pods(provider: str = "local") -> dict:
     """List live provider instances to audit capacity against list_runs."""
     return {"pods": [{"id": i.id, "status": i.status, "name": i.name,
@@ -922,14 +922,14 @@ def list_pods(provider: str = "local") -> dict:
                      for i in get_provider(provider).list_instances()]}
 
 
-@mcp.tool(title="Terminate Pod")
+@mcp.tool(title="Terminate Pod", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
 def terminate_pod(instance_id: str, provider: str = "local") -> dict:
     """Force-terminate one provider instance for budget emergencies or orphan cleanup."""
     return {"id": instance_id,
             "terminated": get_provider(provider).terminate(instance_id)}
 
 
-@mcp.tool(title="Doctor")
+@mcp.tool(title="Doctor", annotations={"readOnlyHint": True})
 def doctor(provider: str = "local") -> dict:
     """Find orphan live pods with no ledger claim (billable leaks)."""
     live = {i.id: i for i in get_provider(provider).list_instances()}
@@ -940,7 +940,7 @@ def doctor(provider: str = "local") -> dict:
     return {"live_pods": len(live), "orphans": orphans}
 
 
-@mcp.tool(title="Refresh Corpora")
+@mcp.tool(title="Refresh Corpora", annotations={"readOnlyHint": False})
 def refresh_corpora() -> dict:
     """Run git pull on the corpora checkout so the next submit sees new data."""
     d = os.environ.get("CORPORA_DIR", "")
@@ -951,7 +951,7 @@ def refresh_corpora() -> dict:
     return {"rc": r.returncode, "out": (r.stdout or r.stderr).strip()[:300]}
 
 
-@mcp.tool(title="Reconcile")
+@mcp.tool(title="Reconcile", annotations={"readOnlyHint": False}, meta={"async": True})
 def reconcile(run_id: str | None = None) -> dict:
     """Re-attach a crashed controller's watch to an open run and finish harvest and termination."""
     holder: dict = {}
@@ -992,7 +992,7 @@ def resume_open_runs() -> int:
     return len(rows)
 
 
-@mcp.tool(title="Run Progress")
+@mcp.tool(title="Run Progress", annotations={"readOnlyHint": True})
 def run_progress(run_id: str) -> dict:
     """Poll cheap progress: ledger state, heartbeat, history, and recent lifecycle events for a run."""
     snap = progress.snapshot(run_id)
@@ -1000,7 +1000,7 @@ def run_progress(run_id: str) -> dict:
     return snap
 
 
-@mcp.tool(title="Verify")
+@mcp.tool(title="Verify", annotations={"readOnlyHint": True})
 def verify(run_id: str | None = None, live: bool = False,
            recompute: bool = False) -> dict:
     """Verify a run's attested dataset, config, and image hashes against ledger, lane, and corpora."""
@@ -1008,7 +1008,7 @@ def verify(run_id: str | None = None, live: bool = False,
     return provenance.verify_run(run_id, live=live, recompute=recompute)
 
 
-@mcp.tool(title="Families")
+@mcp.tool(title="Families", annotations={"readOnlyHint": True})
 def families(base_model: str | None = None) -> dict:
     """Read serving-target verdicts for one base-model family, or the whole registry."""
     from orchestrator import families as fam
@@ -1022,13 +1022,13 @@ def families(base_model: str | None = None) -> dict:
     return {"families": fam.registry()}
 
 
-@mcp.tool(title="Eval History")
+@mcp.tool(title="Eval History", annotations={"readOnlyHint": True})
 def eval_history(model: str | None = None, limit: int = 20) -> dict:
     """List recorded bench scores, optionally filtered by model, newest first."""
     return {"evals": _led().list_evals(model=model, limit=limit)}
 
 
-@mcp.tool(title="Wait for Events")
+@mcp.tool(title="Wait for Events", annotations={"readOnlyHint": True})
 def wait_for_events(since: float = 0.0, timeout: int = 300,
                    run_id: str | None = None) -> dict:
     """Long-poll lifecycle events after a cursor until new events arrive or timeout."""
@@ -1043,7 +1043,7 @@ def wait_for_events(since: float = 0.0, timeout: int = 300,
         time.sleep(2)
 
 
-@mcp.resource("trainer://runs/{run_id}/progress")
+@mcp.resource("trainer://runs/{run_id}/progress", title="Run Progress", description="Progress snapshot for one run.")
 def progress_resource(run_id: str) -> str:
     """Progress snapshot as a subscribable resource: clients may
     resources/subscribe and receive updated notifications when this
@@ -1051,19 +1051,19 @@ def progress_resource(run_id: str) -> str:
     return json.dumps(progress.snapshot(run_id), default=str)
 
 
-@mcp.tool(title="Reap Pods")
+@mcp.tool(title="Reap Pods", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
 def reap_pods(provider: str = "local", dry: bool = True) -> dict:
     """Terminate stray GPUs with no active task (dry-run by default; pass dry=False to reap)."""
     return dispatch.reap(provider, dry=dry)
 
 
-@mcp.tool(title="Janitor Pass")
+@mcp.tool(title="Janitor Pass", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
 def janitor_pass(provider: str = "local", dry: bool = True) -> dict:
     """Run one idempotent sweep to reap stray pods, relaunch stale runs, and heal open rows."""
     return dispatch.janitor_once(provider, dry=dry)
 
 
-@mcp.tool(title="Preflight Report")
+@mcp.tool(title="Preflight Report", annotations={"readOnlyHint": True})
 def preflight_report(kind: str = "train", provider: str = "local",
                      max_price_hr: float | None = None,
                      max_runtime: int = 3600,
@@ -1076,7 +1076,7 @@ def preflight_report(kind: str = "train", provider: str = "local",
                               pair_mode=pair_mode)
 
 
-@mcp.tool(title="Budget Report")
+@mcp.tool(title="Budget Report", annotations={"readOnlyHint": True})
 def budget_report(provider: str = "local") -> dict:
     """Read live spend: balance, open projections, and observed per-kind runtimes."""
     from orchestrator import budget as bud
@@ -1102,7 +1102,7 @@ def budget_report(provider: str = "local") -> dict:
                  for k in bud._obs() if (v := bud.obs_minutes(k))}}
 
 
-@mcp.tool(title="Lane Hygiene")
+@mcp.tool(title="Lane Hygiene", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
 def lane_hygiene(bad_shas: list[str] | None = None,
                  apply: bool = False) -> dict:
     """Delete proven-junk lane objects (plan-only by default; pass apply=True to delete)."""
@@ -1110,7 +1110,7 @@ def lane_hygiene(bad_shas: list[str] | None = None,
     return hygiene.sweep(bad_shas=set(bad_shas or ()), apply=apply)
 
 
-@mcp.tool(title="Bench Models")
+@mcp.tool(title="Bench Models", annotations={"readOnlyHint": False, "openWorldHint": True})
 def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
                  max_tokens: int = 64, limit: int | None = None,
                  bench_file: str | None = None) -> dict:
@@ -1135,23 +1135,30 @@ def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
         sm = summary.setdefault(key, {"model": r.get("model"),
                                       "host": r.get("host"),
                                       "passed": 0, "total": 0,
-                                      "by_bucket": {}, "by_check": {}})
+                                      "by_task": {}, "by_bucket": {},
+                                      "by_check": {}})
         ok = r.get("pass") == "PASS"
         sm["total"] += 1
         sm["passed"] += int(ok)
         q = qmap.get(r.get("q")) or {}
         for field in ("bucket", "check"):
-            val = str(q.get(field) or "unknown").split(":")[0]
+            val = str(q.get(field) or "unknown")
+            if field == "check":
+                val = val.split(":")[0]
             d = sm[f"by_{field}"].setdefault(val, {"passed": 0, "total": 0})
             d["total"] += 1
             d["passed"] += int(ok)
+        task = str(q.get("task") or "unknown")
+        d = sm["by_task"].setdefault(task, {"passed": 0, "total": 0})
+        d["total"] += 1
+        d["passed"] += int(ok)
     for sm in summary.values():
         sm["pass_rate"] = round(sm["passed"] / max(1, sm["total"]), 4)
     return {"table": bench.table(rows), "rows": rows,
             "summary": list(summary.values())}
 
 
-@mcp.tool(title="Rebuild Run Index")
+@mcp.tool(title="Rebuild Run Index", annotations={"readOnlyHint": False})
 def rebuild_run_index(provider: str = "local") -> dict:
     """Rebuild the lane's runs index from local manifests, logs, and ledger records."""
     return progress.reindex(provider)
@@ -1229,7 +1236,7 @@ def _distill_run(argv: list[str]) -> dict:
         return {"raw": out[:2000]}
 
 
-@mcp.tool(title="Synth Derive")
+@mcp.tool(title="Synth Derive", annotations={"readOnlyHint": False}, meta={"async": True})
 def synth_derive(codes: list[str] | None = None, systems: list[str] | None = None,
                  per_code: int = 4, limit: int = 0, background: bool = True,
                  out: str | None = None, tmp: str | None = None) -> dict:
@@ -1259,7 +1266,7 @@ def synth_derive(codes: list[str] | None = None, systems: list[str] | None = Non
             "note": "poll synth_status(job)"}
 
 
-@mcp.tool(title="Synth Abstain")
+@mcp.tool(title="Synth Abstain", annotations={"readOnlyHint": False})
 def synth_abstain(per_code: int = 2, out: str | None = None) -> dict:
     """Generate refusal rows for facts a program can no longer derive (anti-hallucination)."""
     argv = ["abstain", "--per-code", str(per_code)]
@@ -1268,7 +1275,7 @@ def synth_abstain(per_code: int = 2, out: str | None = None) -> dict:
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Graph")
+@mcp.tool(title="Synth Graph", annotations={"readOnlyHint": False})
 def synth_graph(ttl_path: str, domain: str | None = None,
                 max_facts: int = 50, out: str | None = None,
                 decoys: int = 6, max_each: int = 6,
@@ -1287,7 +1294,7 @@ def synth_graph(ttl_path: str, domain: str | None = None,
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Bench")
+@mcp.tool(title="Synth Bench", annotations={"readOnlyHint": False})
 def synth_bench(eval_dir: str, per: int = 40, out: str | None = None) -> dict:
     """Build an execution-graded bench from an eval dataset directory (never train data)."""
     argv = ["bench", "--dir", eval_dir, "--per", str(per)]
@@ -1296,7 +1303,7 @@ def synth_bench(eval_dir: str, per: int = 40, out: str | None = None) -> dict:
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Fuse")
+@mcp.tool(title="Synth Fuse", annotations={"readOnlyHint": False})
 def synth_fuse(ttl_path: str, domain: str = "construction",
                out: str | None = None, clusters: int = 24) -> dict:
     """Fuse multi-graph clause codes into one context and generate cross-document templates."""
@@ -1309,13 +1316,13 @@ def synth_fuse(ttl_path: str, domain: str = "construction",
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Audit")
+@mcp.tool(title="Synth Audit", annotations={"readOnlyHint": True})
 def synth_audit() -> dict:
     """Audit corpus health: task coverage, phrasing entropy, near-duplicates, derived inventory."""
     return _synth_run(["audit"])
 
 
-@mcp.tool(title="Synth Manifest")
+@mcp.tool(title="Synth Manifest", annotations={"readOnlyHint": False})
 def synth_manifest(out: str | None = None) -> dict:
     """Content-address derived templates and oracle digests, writing derived/manifest.json."""
     argv = ["manifest"]
@@ -1324,7 +1331,7 @@ def synth_manifest(out: str | None = None) -> dict:
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Bundle")
+@mcp.tool(title="Synth Bundle", annotations={"readOnlyHint": False})
 def synth_bundle(domain: str = "cognition", out: str | None = None,
                  forms: int = 1, distill_run: str | None = None) -> dict:
     """Expand derived templates into trainable corpora datasets with optional surface forms and distillation."""
@@ -1361,7 +1368,7 @@ def synth_bundle(domain: str = "cognition", out: str | None = None,
     return report
 
 
-@mcp.tool(title="Synth Augment")
+@mcp.tool(title="Synth Augment", annotations={"readOnlyHint": False})
 def synth_augment(path: str, forms: int = 3, out: str | None = None) -> dict:
     """Add natural-English surface forms to an existing stamped bundle; reports per-file coverage."""
     argv = ["augment", path, "--forms", str(forms)]
@@ -1370,7 +1377,7 @@ def synth_augment(path: str, forms: int = 3, out: str | None = None) -> dict:
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Status")
+@mcp.tool(title="Synth Status", annotations={"readOnlyHint": True})
 def synth_status(job: str) -> dict:
     """Read a background synth job's result, or list live jobs when job is empty."""
     if not job:
@@ -1378,7 +1385,7 @@ def synth_status(job: str) -> dict:
     return {"job": job, **_SYNTH_JOBS.get(job, {"state": "unknown"})}
 
 
-@mcp.tool(title="Synth Sample")
+@mcp.tool(title="Synth Sample", annotations={"readOnlyHint": False})
 def synth_sample(url: str, model: str = "kandi", k: int = 4, limit: int = 50,
                  task: str | None = None, dataset: str | None = None,
                  temperature: float = 0.8, max_tokens: int = 512,
@@ -1393,7 +1400,7 @@ def synth_sample(url: str, model: str = "kandi", k: int = 4, limit: int = 50,
                       + (["--dataset", dataset] if dataset else []))
 
 
-@mcp.tool(title="Synth Replay")
+@mcp.tool(title="Synth Replay", annotations={"readOnlyHint": False})
 def synth_replay(ledger: str, out: str, s: int | None = 1,
                  family: str | None = None, trace: bool = False) -> dict:
     """Rebuild a dataset from a sampling ledger with no model calls; s=1 SFT, s=0 DPO."""
@@ -1407,7 +1414,7 @@ def synth_replay(ledger: str, out: str, s: int | None = 1,
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Ledger Stats")
+@mcp.tool(title="Synth Ledger Stats", annotations={"readOnlyHint": True})
 def synth_ledger_stats(ledger: str, family: str | None = None) -> dict:
     """Report per-family pass/reject counts and trace coverage from a sampling ledger."""
     argv = ["ledger-stats", "--ledger", ledger]
@@ -1416,14 +1423,14 @@ def synth_ledger_stats(ledger: str, family: str | None = None) -> dict:
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Mix")
+@mcp.tool(title="Synth Mix", annotations={"readOnlyHint": False})
 def synth_mix(sources: str, name: str, rows: int = 4000, seed: int = 7) -> dict:
     """Merge prepared datasets into a seeded, content-addressed mix for regression experiments."""
     return _synth_run(["mix", "--sources", sources, "--rows", str(rows),
                        "--seed", str(seed), "--name", name])
 
 
-@mcp.tool(title="Synth Grade")
+@mcp.tool(title="Synth Grade", annotations={"readOnlyHint": False})
 def synth_grade(path: str, out: str | None = None) -> dict:
     """Grade message rows against derived-template contracts to produce RLVR reward pairs."""
     argv = ["grade", path]
@@ -1432,7 +1439,7 @@ def synth_grade(path: str, out: str | None = None) -> dict:
     return _synth_run(argv)
 
 
-@mcp.tool(title="Synth Distill")
+@mcp.tool(title="Synth Distill", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
 def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
                   teacher_key: str | None = None,
                   checks: str = "none", k: int = 8,
@@ -1473,19 +1480,19 @@ def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
     return _distill_run(argv)
 
 
-@mcp.tool(title="Synth Gaps")
+@mcp.tool(title="Synth Gaps", annotations={"readOnlyHint": True})
 def synth_gaps(bench_path: str) -> dict:
     """Propose targeted synthesis commands from failed bench questions."""
     return _synth_run(["gaps", "--bench", bench_path])
 
 
-@mcp.tool(title="Synth Gbnf")
+@mcp.tool(title="Synth Gbnf", annotations={"readOnlyHint": False})
 def synth_gbnf(out: str | None = None) -> dict:
     """Emit the Graph IR GBNF grammar for llama.cpp or vLLM guided decoding."""
     return _synth_run(["gbnf", "--out", out] if out else ["gbnf"])
 
 
-@mcp.tool(title="Synth Merge")
+@mcp.tool(title="Synth Merge", annotations={"readOnlyHint": False})
 def synth_merge(base: str, adapters: str, method: str = "ties",
                 density: float = 0.5) -> dict:
     """Generate a mergekit config to combine persona, domain, and cognition adapters into one."""
@@ -1493,7 +1500,7 @@ def synth_merge(base: str, adapters: str, method: str = "ties",
                        "--method", method, "--density", str(density)])
 
 
-@mcp.tool(title="Synth Contrasts")
+@mcp.tool(title="Synth Contrasts", annotations={"readOnlyHint": False})
 def synth_contrasts(domain: str = "queer", behaviors: str | None = None,
                     limit: int = 400) -> dict:
     """Build labeled doing/not-doing contrast pairs for ablate and steering stages."""
@@ -1506,7 +1513,7 @@ def synth_contrasts(domain: str = "queer", behaviors: str | None = None,
 # --------------------------------------------------------- KB lane (KB-LANE.md)
 
 
-@mcp.tool(title="Ingest Put")
+@mcp.tool(title="Ingest Put", annotations={"readOnlyHint": False})
 def ingest_put(domain: str, path: str, name: str | None = None,
                hook: bool = False, flow: str = "unset") -> dict:
     """Drop a source document into the KB vault and return its receipt; poll ingest_status."""
@@ -1517,7 +1524,7 @@ def ingest_put(domain: str, path: str, name: str | None = None,
         return {"error": str(e)}
 
 
-@mcp.tool(title="Ingest Status")
+@mcp.tool(title="Ingest Status", annotations={"readOnlyHint": True})
 def ingest_status(source: str) -> dict:
     """Read funnel status and per-rule extraction verdicts for one vault source."""
     from orchestrator import ingest
@@ -1527,7 +1534,7 @@ def ingest_status(source: str) -> dict:
         return {"error": str(e)}
 
 
-@mcp.tool(title="Ingest Pull")
+@mcp.tool(title="Ingest Pull", annotations={"readOnlyHint": False})
 def ingest_pull(source: str, domain: str = "construction",
                 include_prov: bool = False) -> dict:
     """Merge verified source TTLs into a canonical kernel graph for synth_graph."""
@@ -1538,7 +1545,7 @@ def ingest_pull(source: str, domain: str = "construction",
         return {"error": str(e)}
 
 
-@mcp.tool(title="Graphs Query")
+@mcp.tool(title="Graphs Query", annotations={"readOnlyHint": True})
 def graphs_query(ttl_h: str, ask: list[str]) -> dict:
     """Run closed-world ASK patterns against a kernel graph to check facts."""
     from orchestrator import ingest
@@ -1548,28 +1555,28 @@ def graphs_query(ttl_h: str, ask: list[str]) -> dict:
         return {"error": str(e)}
 
 
-@mcp.tool(title="Evidence Audit")
+@mcp.tool(title="Evidence Audit", annotations={"readOnlyHint": True})
 def evidence_audit(domain: str | None = None) -> dict:
     """Check every artifact-claiming lane row for presence, local-mirror restore, or loss."""
     from orchestrator import evidence
     return evidence.audit(domain or None)
 
 
-@mcp.tool(title="Trend")
+@mcp.tool(title="Trend", annotations={"readOnlyHint": True})
 def trend(domain: str, limit: int = 24) -> dict:
     """Read holdout-NLL trends for a domain grouped by split hash, with train-curve shape."""
     from orchestrator import quality
     return quality.trend_report(domain, limit=limit)
 
 
-@mcp.tool(title="Graphs List")
+@mcp.tool(title="Graphs List", annotations={"readOnlyHint": True})
 def graphs_list(domain: str | None = None) -> dict:
     """List kernel graphs with lineage, rule verdicts, and triple counts per ttl@h."""
     from orchestrator import ingest
     return {"graphs": ingest.list_graphs(domain)}
 
 
-@mcp.tool(title="Pod Diagnose")
+@mcp.tool(title="Pod Diagnose", annotations={"readOnlyHint": True})
 def pod_diagnose(pod: str = "", namespace: str = "quadra") -> dict:
     """Inspect stuck/Pending/ContainerCreating pods: waiting reasons, hostPath volumes, events if RBAC allows."""
     from urllib.parse import quote
@@ -1778,7 +1785,7 @@ any -> bench: submit_stage("serve-bench", <train-or-merge>) boots ONE
 vLLM pod serving base + the LoRA side-by-side, grades 227 (or your
 synth_bench file) exec questions with the CLOSED-WORLD fixture that
 minted the golds — adapter AND base score on identical bytes, same
-engine, same messages shape as training rows. Tonight's measured shape:
+engine, same messages shape as training rows. Measured shape:
 RTX PRO 4000 Blackwell $0.57/hr, ~72 min wall incl ~4.6 min boot,
 --max-cost 1.50 --max-price 0.60. Card-clean McNemar pairs require the
 SAME card CLASS on BOTH sides of a comparison (receipts record the gpu).

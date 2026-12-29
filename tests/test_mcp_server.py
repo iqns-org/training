@@ -292,6 +292,36 @@ def test_synth_derive_background_and_status(tmp_path):
     assert r["job"] in st["jobs"]
 
 
+def test_bench_models_summary_by_task(tmp_path, monkeypatch):
+    from orchestrator import bench as b
+    bf = tmp_path / "bench.json"
+    bf.write_text(json.dumps({"questions": [
+        {"id": "q1", "task": "nl2ir", "bucket": "nl2ir:graph-qa",
+         "prompt": "p", "check": "none"},
+        {"id": "q2", "task": "ir2nl", "bucket": "ir2nl:graph-qa",
+         "prompt": "p", "check": "semantic", "expected_terms": ["x"]},
+    ]}))
+    rows = [
+        {"host": "h", "model": "m", "q": "q1", "pass": "PASS", "passes": 1,
+         "repeats": 1, "answer": "x", "tok_s_med": 1.0, "ttft_med": 0.1,
+         "wall_med": 0.2, "observed": None, "fp": ""},
+        {"host": "h", "model": "m", "q": "q2", "pass": "FAIL", "passes": 0,
+         "repeats": 1, "answer": "y", "tok_s_med": 1.0, "ttft_med": 0.1,
+         "wall_med": 0.2, "observed": None, "fp": ""},
+    ]
+    monkeypatch.setattr(b, "run", lambda cfg: rows)
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    out = tools["bench_models"].fn(
+        urls=["http://h"], repeats=1, timeout=5, max_tokens=8,
+        bench_file=str(bf))
+    sm = out["summary"][0]
+    assert sm["by_task"]["nl2ir"] == {"passed": 1, "total": 1}
+    assert sm["by_task"]["ir2nl"] == {"passed": 0, "total": 1}
+    assert sm["by_bucket"]["nl2ir:graph-qa"]["passed"] == 1
+    assert sm["by_bucket"]["ir2nl:graph-qa"]["total"] == 1
+    assert sm["by_check"]["semantic"]["total"] == 1
+
+
 def test_synth_closeout_tools(tmp_path):
     tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
     r = tools["synth_gbnf"].fn(out=str(tmp_path / "ir.gbnf"))

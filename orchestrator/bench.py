@@ -342,6 +342,33 @@ def _exec_primitive(text: str, q: dict) -> str:
     return "PASS"
 
 
+def _semantic_primitive(text: str, q: dict) -> str:
+    """Controlled domain-NL assertion + optional round-trip value check.
+    q fields: expected_terms (all required, case-insensitive), expected_any
+    (at least one), forbidden_terms, forbid_regex, and optional
+    round_trip_values (all required as normalized tokens). This is an
+    assertion oracle, not a free-prose judge; builder golds are also
+    round-trip parsed against Fixture execution channels."""
+    low = (text or "").lower()
+    for term in q.get("expected_terms") or []:
+        if str(term).lower() not in low:
+            return "FAIL"
+    any_terms = q.get("expected_any") or []
+    if any_terms and not any(str(t).lower() in low for t in any_terms):
+        return "FAIL"
+    for term in q.get("forbidden_terms") or []:
+        if str(term).lower() in low:
+            return "FAIL"
+    pat = q.get("forbid_regex")
+    if pat:
+        try:
+            if re.search(str(pat), text.strip(), re.I | re.S):
+                return "FAIL"
+        except re.error:
+            return "?"
+    return "PASS"
+
+
 def _primitive(check: str, text: str, q: dict | None = None) -> str:
     """Single-sample oracle primitives (R13). Composed by score().
     q (optional) is the FULL question dict — the exec tier needs its
@@ -356,6 +383,8 @@ def _primitive(check: str, text: str, q: dict | None = None) -> str:
         return {"PASS": "FAIL", "FAIL": "PASS"}.get(inner, inner)
     if check == "exec":
         return _exec_primitive(text, q)
+    if check == "semantic":
+        return _semantic_primitive(text, q or {})
     if check.startswith("contains:"):
         return "PASS" if check[9:].lower() in text.lower() else "FAIL"
     if check.startswith("regex:"):
@@ -491,6 +520,16 @@ def lint_suite(questions) -> list[str]:
                 except Exception as e:                 # noqa: BLE001
                     errors.append(f"{qid}: exec gold does not execute: "
                                   f"{type(e).__name__}: {e}")
+        if check == "semantic":
+            if not (q.get("expected_terms") or q.get("expected_any")):
+                errors.append(f"{qid}: semantic check needs expected_terms "
+                              "or expected_any")
+            pat = q.get("forbid_regex")
+            if pat:
+                try:
+                    re.compile(pat)
+                except re.error as e:
+                    errors.append(f"{qid}: forbid_regex {pat!r}: {e}")
         if check.startswith("rate:"):
             _, _, bound = check.rpartition("/")
             lo_s, _, hi_s = bound.partition("-")

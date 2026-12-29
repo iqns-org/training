@@ -53,6 +53,8 @@ def dataset_metrics(path: Path, recipe_path: Path | None = None,
     leading_ctx_chars = 0
     ctx_rows = 0
     partial = False
+    task_stats: dict[str, dict] = {}
+    task_family_counts = collections.Counter()
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if not line.strip():
@@ -68,21 +70,43 @@ def dataset_metrics(path: Path, recipe_path: Path | None = None,
             if not msgs:
                 continue
             rows += 1
-            shapes[",".join(str(m.get("role", "")) for m in msgs)] += 1
+            shape = ",".join(str(m.get("role", "")) for m in msgs)
+            shapes[shape] += 1
+            bucket = str(row.get("bucket") or "")
+            if ":" in bucket:
+                task, family = bucket.split(":", 1)
+            else:
+                task, family = "untagged", bucket or "untagged"
+            ts = task_stats.setdefault(task, {
+                "rows": 0, "shapes": collections.Counter(),
+                "families": collections.Counter(), "role_chars": collections.Counter(),
+                "total_chars": 0, "trainable_chars": 0, "answer_chars": 0,
+                "leading_ctx_chars": 0, "ctx_rows": 0,
+            })
+            ts["rows"] += 1
+            ts["shapes"][shape] += 1
+            ts["families"][family] += 1
+            task_family_counts[f"{task}:{family}"] += 1
             row_chars = 0
             for m in msgs:
                 c = len(str(m.get("content", "")))
                 role_chars[str(m.get("role", ""))] += c
+                ts["role_chars"][str(m.get("role", ""))] += c
                 row_chars += c
                 if m.get("role") in roles:
                     trainable_chars += c
+                    ts["trainable_chars"] += c
             total_chars += row_chars
+            ts["total_chars"] += row_chars
             asst = [m for m in msgs if m.get("role") == "assistant"]
             if asst:
                 answer_chars += len(str(asst[-1].get("content", "")))
+                ts["answer_chars"] += len(str(asst[-1].get("content", "")))
             if (len(asst) > 1 and msgs[0].get("role") == "assistant"):
                 ctx_rows += 1
                 leading_ctx_chars += len(str(asst[0].get("content", "")))
+                ts["ctx_rows"] += 1
+                ts["leading_ctx_chars"] += len(str(asst[0].get("content", "")))
 
     # Reuse the exact submit-time guard on the same lines (first 500 rows).
     sample_lines = []
@@ -112,6 +136,23 @@ def dataset_metrics(path: Path, recipe_path: Path | None = None,
     else:
         advice.append("single-assistant/answer-only shape: trainable share "
                       "is consistent with loss-masked user-shape rows.")
+    def _ts_out(ts: dict) -> dict:
+        tc, trc = ts["total_chars"], ts["trainable_chars"]
+        ac, cc = ts["answer_chars"], ts["leading_ctx_chars"]
+        return {
+            "rows": ts["rows"],
+            "families": dict(ts["families"]),
+            "shape_counts": dict(ts["shapes"]),
+            "trainable_tokens_est": math.ceil(trc / 4),
+            "total_tokens_est": math.ceil(tc / 4),
+            "trainable_share_pct": round(100.0 * trc / tc, 2) if tc else 0.0,
+            "answer_share_of_trainable_pct": (round(100.0 * ac / trc, 2)
+                                              if trc else 0.0),
+            "leading_context_share_of_trainable_pct": (round(100.0 * cc / trc, 2)
+                                                       if trc else 0.0),
+            "context_as_target_rows": ts["ctx_rows"],
+        }
+
     return {
         "path": str(path),
         "rows_seen": rows,
@@ -138,6 +179,8 @@ def dataset_metrics(path: Path, recipe_path: Path | None = None,
             "trainable_share_pct": round(share, 2),
             "answer_share_of_trainable_pct": round(ans_share, 2),
         },
+        "by_task": {t: _ts_out(ts) for t, ts in sorted(task_stats.items())},
+        "task_family_counts": dict(sorted(task_family_counts.items())),
         "context_as_target_rows": ctx_rows,
         "leading_context_share_of_trainable_pct": round(ctx_share, 2),
         "median_row_chars": (statistics.median(

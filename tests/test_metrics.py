@@ -32,6 +32,21 @@ def test_dataset_metrics_flags_assistant_context_and_passes_user_shape(tmp_path)
     assert g["context_as_target_rows"] == 0
     assert g["estimate"]["answer_share_of_trainable_pct"] == 100.0
     assert g["assistant_turns_histogram"] == {"1": 6}
+    # per-task breakdown (new rows carry task:family buckets)
+    tagged = tmp_path / "tagged.jsonl"
+    rows = [json.loads(_rows("user")) for _ in range(3)]
+    for r in rows:
+        r["bucket"] = "nl2ir:graph-qa"
+    rows += [{"bucket": "ir2nl:graph-qa",
+              "messages": [{"role": "user", "content": "x" * 4000 + "\n\nq"},
+                           {"role": "assistant", "content": "The graph derives the value: y."}]}]
+    tagged.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    t = metrics.dataset_metrics(tagged)
+    assert set(t["by_task"]) == {"nl2ir", "ir2nl"}
+    assert t["by_task"]["nl2ir"]["rows"] == 3
+    assert t["by_task"]["ir2nl"]["rows"] == 1
+    assert t["task_family_counts"] == {"nl2ir:graph-qa": 3, "ir2nl:graph-qa": 1}
+    assert t["by_task"]["nl2ir"]["answer_share_of_trainable_pct"] == 100.0
 
 
 def test_training_metrics_exact_tokens_share_warnings():
