@@ -1961,8 +1961,10 @@ def cmd_bench(args):
                 if not head.strip() or not request.strip():
                     continue
                 ctx, ask, gold = head, request, msgs[1]["content"]
+                ctx_shape = "user"
             elif roles == ["assistant", "user", "assistant"]:
                 ctx, ask, gold = (m["content"] for m in msgs)
+                ctx_shape = "assistant"
             else:
                 continue
             # stable ids ride the row since the v3 stamping (F2): the
@@ -1972,7 +1974,8 @@ def cmd_bench(args):
             # positional identity they always had.
             q = {"id": str(r.get("id") or f"{tag}-{kept}"),
                  "bucket": tag,
-                 "prompt": ask, "ctx": ctx, "max_tokens": 640}
+                 "prompt": ask, "ctx": ctx, "ctx_shape": ctx_shape,
+                 "max_tokens": 640}
             if tag == "abstain":
                 q["check"] = "regex:NOT DERIVABLE"
             else:

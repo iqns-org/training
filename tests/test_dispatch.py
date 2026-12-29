@@ -780,6 +780,28 @@ def test_window_guard_refuses_starved_dataset(tmp_path, monkeypatch):
     assert not res2.get("error"), res2
 
 
+def test_loss_mask_guard_refuses_assistant_context_as_target():
+    """Burned 20261229: assistant-first GraphIR rows supervised 89% of
+    tokens on context. User-shape rows (single assistant gold) pass."""
+    ctx = "x" * 2000
+    gold = "MATCH IN <urn:kb:world> { } AS my:?v.\nRETURN my:?v."
+    bad_rows = [json.dumps({"messages": [
+        {"role": "assistant", "content": ctx},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": gold}]})] * 4
+    good_rows = [json.dumps({"messages": [
+        {"role": "user", "content": ctx + "\n\nq"},
+        {"role": "assistant", "content": gold}]})] * 4
+    cfg = {"datasets": [{"roles_to_train": ["assistant"]}], "sequence_len": 4096}
+    ref = dispatch.loss_mask_guard([("main", cfg)], bad_rows)
+    assert ref and ref[0]["code"] == "context_as_target"
+    assert "20261229" in ref[0]["reason"] and "user-shape" in ref[0]["reason"]
+    assert dispatch.loss_mask_guard([("main", cfg)], good_rows) == []
+    # a recipe that deliberately trains a different role is not blocked
+    other = {"datasets": [{"roles_to_train": ["tool"]}]}
+    assert dispatch.loss_mask_guard([("main", other)], bad_rows) == []
+
+
 def test_submit_volume_lane_dry(tmp_path, monkeypatch, recipe):
     """Volume lane selected automatically when RunPod volume env is set;
     payload carries volume mount + pod dataset path, no presigned urls."""

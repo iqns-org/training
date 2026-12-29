@@ -1535,6 +1535,48 @@ def window_guard(leg_cfgs: "list[tuple[str, dict]]", est_tokens: float,
     return out
 
 
+def loss_mask_guard(leg_cfgs: "list[tuple[str, dict]]",
+                    sample_lines: "list[str]") -> list[dict]:
+    """Refuse a chat_template dataset whose LEADING ASSISTANT CONTEXT is
+    supervised. Burned evidence (run 20261229-035813-d0e84e): rows shaped
+    [assistant(ctx), user(q), assistant(gold)] with roles_to_train
+    ["assistant"] put 89% of trainable tokens on the long context and only
+    ~3% on the gold answer; exec stayed at 5/50 and abstain collapsed
+    9/10 -> 1/10. The fix is packaging: user-shape rows put ctx+question
+    in ONE user turn, leaving a single assistant gold. This guard catches
+    the old shape before a pod is bought; bypass with force_guards when a
+    genuinely multi-turn dialogue needs it."""
+    out = []
+    for leg, cfg in leg_cfgs:
+        ds = (cfg.get("datasets") or [{}])[0]
+        roles = ds.get("roles_to_train") or ["assistant"]
+        if "assistant" not in roles:
+            continue
+        bad = seen = 0
+        for line in sample_lines:
+            try:
+                msgs = json.loads(line).get("messages") or []
+            except Exception:                              # noqa: BLE001
+                continue
+            amsgs = [m for m in msgs if m.get("role") == "assistant"]
+            if len(amsgs) < 2 or not msgs or msgs[0].get("role") != "assistant":
+                continue
+            seen += 1
+            ctx_chars = len(str(amsgs[0].get("content", "")))
+            ans_chars = len(str(amsgs[-1].get("content", "")))
+            if ctx_chars > 2 * max(1, ans_chars):
+                bad += 1
+        if seen and bad * 2 >= seen:
+            out.append({"code": "context_as_target", "leg": leg, "reason":
+                f"{leg}: {bad}/{seen} sampled rows start with a long "
+                "assistant CONTEXT turn that roles_to_train supervises "
+                "(ctx-as-target: 20261229 run spent 89% of trainable "
+                "tokens on context, ~3% on gold). Repackage rows user-shape "
+                "(ctx+question in one user turn, single assistant gold) or "
+                "mask the context turn. " + GUARD_BYPASS})
+    return out
+
+
 # IDEMPOTENCE (DUP-POD LAW): every train row is keyed on the bytes of
 # THE WORK — dataset sha x rendered configs. Re-submitting an unchanged
 # corpus must not buy a second pod. Provider/card/image are deliberately
@@ -1777,25 +1819,27 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
         # WINDOW GUARD on the dataset that WILL train (mini-truncated or
         # full), per rendered leg — 1ffca0's zero-sample death, prepaid
         import statistics as _st
-        _lens = []
+        _lens, _lines = [], []
         with open(dataset_path, encoding="utf8") as _f:
             for _i, _ln in enumerate(_f):
                 if _i >= 500:
                     break
                 _lens.append(len(_ln))
+                _lines.append(_ln)
         est_tok = (_st.median(_lens) / 4.0) if _lens else 0.0
         legs = [("main", yaml.safe_load(job_fields["config_yaml"]))] \
             if "config_yaml" in job_fields else \
             [(c["name"], yaml.safe_load(c["config_yaml"]))
              for c in job_fields["configs"]]
-        wblocked = [r for r in window_guard(legs, est_tok)
+        dblocked = [r for r in (window_guard(legs, est_tok)
+                                + loss_mask_guard(legs, _lines))
                     if r["code"] not in bypass]
-        if wblocked:
+        if dblocked:
             raise ProviderError(
                 "config guards refused: "
-                + " | ".join(r["reason"] for r in wblocked)
+                + " | ".join(r["reason"] for r in dblocked)
                 + f" (bypass knowingly: force_guards="
-                  f"{sorted({r['code'] for r in wblocked})})")
+                  f"{sorted({r['code'] for r in dblocked})})")
 
         if vol:  # pod sees the dataset THROUGH the mount
             pod_ds_path = f"{vol['mount']}/{dataset_key}"

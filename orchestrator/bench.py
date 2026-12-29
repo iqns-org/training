@@ -166,18 +166,24 @@ def _short(e: Exception) -> str:
 def chat_stream(url: str, model: str, prompt: str, *, max_tokens: int,
                 temperature: float, seed: int | None,
                 timeout: float, no_think: bool = False,
-                ctx: str | None = None) -> tuple[str, float, float, float]:
+                ctx: str | None = None,
+                ctx_shape: str = "assistant") -> tuple[str, float, float, float]:
     """Returns (text, wall_s, ttft_s, tok_per_s) using the SSE stream.
     no_think (probe-verified on BOTH engines, 2026-11-30): hybrid
     thinkers (Qwen3.5) otherwise fill `reasoning_content` and return
     EMPTY `content` — a tier-1 instrument must not grade the silent
     budget-starved variant of that as a model FAIL.
-    ctx (exec tier): the WORLD block is sent as a LEADING ASSISTANT
-    turn — byte-for-byte the shape the training rows carry (assistant
-    ctx, user ask). A bench that chats user-only would grade a format
-    the model was never trained in and blame the model for the seam."""
-    messages = ([{"role": "assistant", "content": ctx}] if ctx else [])
-    messages.append({"role": "user", "content": prompt})
+    ctx (exec tier): shape MUST match the training rows, or the bench
+    grades the prompt seam instead of the model:
+      ctx_shape="assistant" (legacy): leading assistant ctx + user ask
+      ctx_shape="user": ctx + "\n\n" + ask in ONE user turn, matching
+      user-shape training rows where only the final assistant gold is
+      supervised (loss-mask law)."""
+    if ctx and ctx_shape == "user":
+        messages = [{"role": "user", "content": ctx + "\n\n" + prompt}]
+    else:
+        messages = ([{"role": "assistant", "content": ctx}] if ctx else [])
+        messages.append({"role": "user", "content": prompt})
     body = {"model": model,
             "messages": messages,
             "max_tokens": max_tokens, "temperature": temperature,
@@ -551,7 +557,8 @@ def run(config: dict, sink: list | None = None) -> list[dict]:
                         t["url"], t["model"], q["prompt"],
                         max_tokens=int(q.get("max_tokens", max_tokens)),
                         temperature=temperature, seed=seed, timeout=timeout,
-                        no_think=no_think, ctx=q.get("ctx"))
+                        no_think=no_think, ctx=q.get("ctx"),
+                        ctx_shape=q.get("ctx_shape", "assistant"))
                 except Exception as e:
                     text, wall, ttft, rate = f"ERROR: {_short(e)}", 0, 0, 0
                 lat.append(wall); tps.append(rate); ttfts.append(ttft)

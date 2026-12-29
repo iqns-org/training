@@ -138,6 +138,37 @@ def test_no_think_sends_template_kwargs(monkeypatch):
     assert "chat_template_kwargs" not in seen
 
 
+def test_ctx_shape_user_fuses_ctx_into_user_turn(monkeypatch):
+    seen = {}
+
+    class R:
+        def __iter__(self):
+            return iter([b'data: {"choices":[{"delta":{"content":"NOT DERIVABLE"}}]}\n',
+                         b"data: [DONE]\n"])
+
+        def close(self):
+            pass
+
+    def fake_req(url, body, **kw):
+        seen.update(body)
+        return R()
+    monkeypatch.setattr(bench, "_req", fake_req)
+    text, *_ = bench.chat_stream(
+        "http://h", "m", "what?", max_tokens=8, temperature=0.0,
+        seed=None, timeout=5, ctx="@PREFIX kb: <x>\nIQ <urn:kb:world> {}",
+        ctx_shape="user")
+    assert seen["messages"] == [
+        {"role": "user",
+         "content": "@PREFIX kb: <x>\nIQ <urn:kb:world> {}\n\nwhat?"}]
+    assert text == "NOT DERIVABLE"
+    # default/assistant shape stays byte-compatible for old benches
+    seen.clear()
+    bench.chat_stream("http://h", "m", "what?", max_tokens=8,
+                      temperature=0.0, seed=None, timeout=5, ctx="CTX")
+    assert seen["messages"] == [{"role": "assistant", "content": "CTX"},
+                                {"role": "user", "content": "what?"}]
+
+
 def test_run_threads_no_think_config(monkeypatch):
     cap = {}
 
@@ -151,6 +182,12 @@ def test_run_threads_no_think_config(monkeypatch):
            "repeats": 1, "no_think": True, "preflight": False}
     rows = bench.run(cfg)
     assert cap.get("no_think") is True and rows
+    # ctx_shape rides from each question to chat_stream (user-shape law)
+    cap.clear()
+    cfg["questions"] = [{"id": "y", "prompt": "p", "check": "none",
+                         "ctx": "CTX", "ctx_shape": "user"}]
+    bench.run(cfg)
+    assert cap.get("ctx_shape") == "user"
 
 
 # ── exec tier (construction, 2026-12-02): execute-gold-vs-answer, no
