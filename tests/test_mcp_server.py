@@ -18,7 +18,8 @@ def test_tools_registered():
                 "synth_graph", "synth_audit", "synth_manifest",
                 "synth_bundle", "synth_status", "synth_sample",
                 "synth_mix", "synth_grade", "synth_gaps", "synth_gbnf",
-                "synth_fuse", "synth_bench", "synth_merge", "lane_hygiene"}
+                "synth_fuse", "synth_bench", "synth_merge", "lane_hygiene",
+                "dataset_metrics", "training_metrics", "pod_diagnose"}
     assert expected <= _tool_names()
 
 
@@ -411,6 +412,15 @@ def test_prompts_carry_the_laws_not_boilerplate(tmp_path, monkeypatch):
     p = render("run_pipeline")
     assert "QTRAIN_BENCH_PATH" in p and "from_run" in p \
         and "evidence_audit" in p
+    for name in ("diagnose_dataset", "diagnose_run", "diagnose_pod"):
+        txt = render(name)
+        assert len(txt) < 2500, f"{name} prompt should stay terse"
+    dd = render("diagnose_dataset", {"domain": "coach-construction"})
+    assert "dataset_metrics" in dd and "context_as_target" in dd
+    dr = render("diagnose_run", {"run_id": "abc"})
+    assert "training_metrics" in dr and "tokens.trainable_share_pct" in dr
+    dp = render("diagnose_pod")
+    assert "pod_diagnose" in dp and "FailedMount" in dp
 
 
 def test_docs_resource_index_serve_and_traversal(tmp_path, monkeypatch):

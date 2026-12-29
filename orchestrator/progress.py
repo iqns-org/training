@@ -21,7 +21,7 @@ from .ledger import Ledger
 TERMINAL = ("done", "failed", "cancelled")
 
 # axolotl logs one python-dict per step: {'loss': '...', 'epoch': ...}
-_METRIC_KEYS = ("loss", "epoch", "learning_rate", "ppl",
+_METRIC_KEYS = ("loss", "epoch", "learning_rate", "ppl", "grad_norm",
                 "tokens/trainable", "tokens/train_per_sec_per_gpu",
                 "tokens/total")
 
@@ -167,6 +167,16 @@ def metrics_summary(log_text: str | None) -> dict:
     if losses:
         out.update(first_loss=losses[0], last_loss=losses[-1],
                    min_loss=min(losses))
+    tr = next((p.get("tokens/trainable") for p in reversed(pts)
+               if p.get("tokens/trainable") is not None), None)
+    tt = next((p.get("tokens/total") for p in reversed(pts)
+               if p.get("tokens/total") is not None), None)
+    if tr is not None:
+        out["tokens_trainable"] = int(float(tr))
+    if tt is not None:
+        out["tokens_total"] = int(float(tt))
+    if tr is not None and tt:
+        out["trainable_share_pct"] = round(100.0 * float(tr) / float(tt), 2)
     return out
 
 

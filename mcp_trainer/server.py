@@ -32,29 +32,11 @@ from .auth import BearerGate
 mcp = FastMCP(
     "trainer",
     instructions=(
-        "Automated LoRA/QLoRA/FFT fine-tuning on the on-site 3xGPU cluster (RunPod fallback). Typical flow: "
-        "list_recipes -> gpu_catalog/preflight_report -> submit_training "
-        "(returns run_id; pair= co-trains two models on one pod) -> "
-        "run_progress/job_status (poll; heartbeat mid-run) -> artifacts "
-        "land in runs/<id>/ on the PVC lane + one rollup line in "
-        "runs/index.jsonl (list_runs reads that index — the UI-facing "
-        "table). bench_models scores any OpenAI-compatible endpoint. "
-        "terminate_pod / reap_pods / janitor_pass manage capacity; "
-        "budget_report watches spend. KB lane (docs/KB-LANE.md): "
-        "ingest_put drops documents into the vault (the PUT itself "
-        "triggers rmcp-extract), ingest_status reads funnel truth per "
-        "source, ingest_pull merges verified sem TTLs into canonical "
-        "ttl@h in the kernel, graphs_query ASKs a graph — feed "
-        "synth_graph for P4/P6/P12 rows. READ trainer://laws BEFORE your "
-        "first submit — it is the fleet's operational law with run-id "
-        "citations (money caps, deadman, holdout, Qwen3.5 traps, pair "
-        "mode, scrub discipline). BOOTSTRAP: read trainer://state (live "
-        "money/jobs/pods/lane), trainer://capacity (GPU classes), "
-        "trainer://lane (storage pressure), trainer://docs (design-doc "
-        "index; trainer://docs/<name> serves one) — and the prompts "
-        "(orientation / plan_training / run_pipeline / status_report / "
-        "troubleshooting) walk the full lifecycle from first contact to "
-        "pipeline orchestration."),
+        "Fine-tune LoRA/QLoRA/FFT models on the 3xGPU cluster (RunPod fallback). "
+        "Flow: read trainer://laws and trainer://state, list_recipes, recipe_report, "
+        "preflight_report, submit_training (pilot mini first), then poll "
+        "job_status/run_progress. Use prompts for lifecycle guidance; bench_models "
+        "scores endpoints; trainer://docs serves design docs."),
 )
 
 LEDGER = "state/ledger.db"
@@ -405,34 +387,21 @@ def _budget_resync() -> None:
     budget.RESERVE = float(os.environ.get("QTRAIN_RESERVE", "2.0"))
 
 
-@mcp.tool
+@mcp.tool(title="Fleet Settings")
 def fleet_settings() -> dict:
-    """Current value + provenance ('env' vs 'default') of every
-    remote-tunable fleet knob (budget, rate/pair/deadman tuning) — read
-    before set_knob. Image pins and the holdout law are ABSENT by
-    design: those move via commit+CI so pin drift stays git-visible."""
+    """Read current values and provenance of all remote-tunable fleet knobs before set_knob."""
     return fleet_settings_impl()
 
 
-@mcp.tool
+@mcp.tool(title="Knob Set")
 def knob_set(name: str, value) -> dict:
-    """Audited runtime tuning, whitelist-only: enumerated knobs,
-    direction-biased clamps (money ceilings/price caps DOWNWARD-only
-    over the API; safety floors UPWARD-only), every write journal-
-    audited (event 'knob', old/new/source) and process-lifetime ONLY —
-    persistence is git's job. Unlisted names refuse with evidence."""
+    """Set a whitelisted runtime knob (audited, process-lifetime; money caps down-only, floors up-only)."""
     return set_knob_impl(name, value)
 
 
-@mcp.tool
+@mcp.tool(title="Pipeline Report")
 def pipeline_report(kind: str | None = None) -> dict:
-    """Read the pipeline's declared defaults BEFORE tuning a stage or
-    trusting an estimate (assumption-audit doctrine, see trainer://laws
-    PIPELINE DEFAULTS): per-stage gate contracts, declared vs fallback
-    min_vram, estimate basis (observed | static-prior | FALLBACK-30),
-    budget knobs, deadman/holdout law notes. Delegates to
-    dispatch.pipeline_report — the CLI `qtrain defaults` shows the
-    identical object."""
+    """Read declared pipeline defaults, stage gates, and estimate bases before tuning or costing a stage."""
     return dispatch.pipeline_report(kind)
 
 
@@ -620,11 +589,10 @@ def _lane_get(key: str, provider: str = "local") -> bytes | None:
 
 # ------------------------------------------------------------------ tools
 
-@mcp.tool
+@mcp.tool(title="Gpu Catalog")
 def gpu_catalog(gpus: list[str] | None = None, tier: str | None = None,
                 provider: str = "local") -> dict:
-    """Live GPU offers, cheapest first. gpus: name filters (regex-ish
-    substring); tier: 'community'|'secure'."""
+    """List live GPU offers, cheapest first, optionally filtered by name patterns and tier."""
     offers = get_provider(provider).catalog(gpus, tier)
     return {"offers": [{"gpu_id": o.gpu_id, "vram_gb": o.vram_gb,
                         "price_hr": o.price_hr, "secure": o.secure,
@@ -632,11 +600,9 @@ def gpu_catalog(gpus: list[str] | None = None, tier: str | None = None,
                        for o in offers[:20]]}
 
 
-@mcp.tool
+@mcp.tool(title="List Recipes")
 def list_recipes(domain: str | None = None) -> dict:
-    """Training recipes — task config lives in corpora (SPEC §4b boundary):
-    $CORPORA_DIR/recipes/<domain>/<model>.yaml, with the legacy in-repo
-    axolotl/<domain>/ as read-fallback until fully retired."""
+    """List available training recipes, optionally filtered to one domain."""
     out = []
     bases = [(corpora_dir() / "recipes", ""), (ROOT / "axolotl", "axolotl/")]
     for base, prefix in bases:
@@ -651,7 +617,7 @@ def list_recipes(domain: str | None = None) -> dict:
     return {"recipes": out}
 
 
-@mcp.tool
+@mcp.tool(title="Submit Training")
 def submit_training(domain: str, recipe: str, mini: bool = True,
                     subset: int = 0,
                     overrides: dict | None = None,
@@ -662,64 +628,7 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
                     pair_mode: str = "concurrent",
                     force_guards: list[str] | None = None,
                     retrain: bool = False) -> dict:
-    """Launch a full training cycle in the background; returns as soon as
-    the run is registered (seconds). mini=True is a cheap lane-validation
-    run (48 rows, 1 epoch) — ALWAYS pilot mini before a real spend.
-    subset=N: stratified GEN SLICE (N rows, stable content-hash rank —
-    the holdout law family). This is how gen-0 anchors cheaply when the
-    full corpus is a $90 run: ~5.5K rows ~= $15, and the weekly delta
-    chain tops up the distribution. mini and subset are mutually
-    exclusive shapes (validation vs slice).
-    provider: local ($0 on-site K8s Jobs) | runpod (cloud fallback).
-    Budget: max_cost None = derived (runtime x rate); offers above the
-    rate ceiling are never launched — waiting beats overbuying.
-    Track with job_status(run_id).
-
-    IDEMPOTENCE (dup-pod law): identical data + configs that already
-    SUCCEEDED (artifacts on hand) returns {status: "unchanged",
-    prior_run} without buying a pod — re-submitting an unchanged corpus
-    costs $0. retrain=True is the deliberate re-roll.
-
-    pair (recipe name): CO-TENANT — one pod trains both recipes.
-    LAWS (receipts in dispatch.submit + agent tests):
-    - MEMORY IS THE CONSTRAINT, NOT LAUNCH: micro_batch_size 1 is a
-      kernel law (425e6c) but d90d9a proved co-running is NOT free at
-      the 8192 window — full-CE legs peak ~21.3 GiB EACH (13.75 in-use
-      + 7.58
-      attempt on a 19.55 GiB card, both legs dead at step 0). The old
-      "~1.5x throughput, one pod bill" premise was FALSE: the pair OOMs
-      before it computes. Concurrent pair therefore needs the 48 GB
-      class (2 legs + 2 CUDA ctx).
-    - pair_mode "concurrent" (default) enforces PAIR_MIN_VRAM=48 and
-      takes the capacity risk; "sequential" chains legs one-at-a-time
-      under PAIR_SEQ_MIN_VRAM=24 — same run_id, same both-trees gate,
-      same combined exit, serialized wall-clock. d009dd proved the 48 GB
-      class can be UNAVAILABLE (8 waves / 1800s, no instances) while 24
-      GB is plentiful, so sequential is the mode that actually ships.
-    - ONE run_id / manifest / budget; per-model output trees under
-      /work/outputs/<slug>; the artifact gate requires BOTH trees, so a
-      half-success fails honestly. One crash never masks the other
-      (per-pid waits in the sh -c chain).
-    - DO NOT pair the FFT regime (no `adapter:` key) against another
-      big leg: full-weight training is 10-12 GB sustained and the pair
-      OOMs — an OOM kills BOTH legs in one manifest. 0.8B-lora + 4B-qlora
-      is the proven-fit pilot pair.
-    - Deadman (13an) is re-armed as of 86d5e9a — a dead orchestrator
-      saves work and stops billing; before that fix, co-tenancy would
-      have doubled the r2 zombie exposure. Long pair runtimes are safe.
-
-    Agentic/tool domains (opencode): before ANY real submit, the
-    preprocess --debug gate must show the tokenizer template's tools
-    branch rendering tool calls into tokens — if the template has no
-    tools branch the model learns prose ABOUT tool calls instead of the
-    tokens, at full price. Teacher quality ships with the corpus receipt
-    (extract_opencode.py report), not vibes.
-
-    Guards: submit REFUSES only burned footguns (qwen3.5 batch>1, adapter
-    without target-modules — each refusal cites its run). Everything else
-    in a recipe is a PRIOR you may move: tune via overrides, see
-    recipe_report() for the per-knob guidance, force_guards=[codes] to
-    proceed past a refusal knowingly (recorded on the ledger row)."""
+    """Launch background training (pilot mini first; pair= CO-TENANT; micro_batch_size 1; never pair FFT); poll job_status(run_id)."""
     recipe_path = resolve_recipe(recipe)
     if not recipe_path.is_file():
         return {"error": f"recipe not found: {recipe}"}
@@ -766,14 +675,10 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
     return {"error": "staging did not register a run within 240s"}
 
 
-@mcp.tool
+@mcp.tool(title="Recipe Report")
 def recipe_report(recipe: str, pair: str | None = None,
                   overrides: dict | None = None) -> dict:
-    """Read-only guidance view of a resolved config (recipe + overrides):
-    per-knob GUIDE text (which values are PRIORS you may move vs which
-    have burned evidence), the guard verdict (refusals + advisories), and
-    the exact bypass codes. Read this BEFORE inventing constraints — and
-    before overriding anything the fleet refuses."""
+    """Read resolved recipe guidance, guard refusals, advisories, and bypass codes before overriding."""
     rp = resolve_recipe(recipe)
     if not rp.is_file():
         return {"error": f"recipe not found: {recipe}"}
@@ -798,10 +703,73 @@ def recipe_report(recipe: str, pair: str | None = None,
             "knob_guide": dispatch.KNOB_GUIDE}
 
 
-@mcp.tool
+@mcp.tool(title="Dataset Metrics")
+def dataset_metrics(domain: str = "", path: str = "", recipe: str = "",
+                    limit: int = 5000) -> dict:
+    """Measure dataset shape + chars/4 trainable share + loss-mask verdict before submitting."""
+    from orchestrator import metrics
+    if path:
+        p = Path(path)
+    elif domain:
+        base = corpora_dir() / "datasets" / domain
+        if base.is_dir():
+            core = base / "core.jsonl"
+            if core.is_file():
+                p = core
+            else:
+                files = sorted(base.glob("*.jsonl"))
+                if not files:
+                    return {"error": f"no *.jsonl under {base}"}
+                p = files[0]
+        else:
+            p = base.with_suffix(".jsonl")
+    else:
+        return {"error": "pass domain or path"}
+    rp = None
+    if recipe:
+        try:
+            rp = resolve_recipe(recipe)
+        except Exception as e:                            # noqa: BLE001
+            return {"error": f"recipe not resolved: {e}"}
+        if not Path(rp).is_file():
+            return {"error": f"recipe not found: {recipe}"}
+    return metrics.dataset_metrics(p, rp, limit=limit)
+
+
+def _run_log_text(run_id: str, row: dict | None = None) -> str | None:
+    local = ROOT / "runs" / run_id / "run.log"
+    if local.is_file():
+        return local.read_text(errors="replace")
+    prov = ((row or {}).get("provider") or "local")
+    raw = _lane_get(f"runs/{run_id}/run.log", prov)
+    if raw is None:
+        return None
+    return raw.decode(errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+
+
+@mcp.tool(title="Training Metrics")
+def training_metrics(run_id: str, tail: int = 0) -> dict:
+    """Read exact tokens/trainable share, loss, grad_norm, lr from run.log; warns on context_as_target."""
+    from orchestrator import metrics
+    row = next((r for r in _led().list() if r["run_id"] == run_id), None)
+    if row is None:
+        return {"error": f"no such run: {run_id}"}
+    text = _run_log_text(run_id, row)
+    if text is None:
+        return {"run_id": run_id, "state": row["state"],
+                "error": "no run.log on disk or lane yet",
+                "hint": "metrics land after the first logging step; "
+                        "use job_status/run_progress meanwhile"}
+    hb = progress.status(run_id, row.get("provider") or "local")
+    out = metrics.training_metrics(run_id, text, hb)
+    if tail > 0:
+        out["last_lines"] = text.splitlines()[-tail:]
+    return out
+
+
+@mcp.tool(title="Job Status")
 def job_status(run_id: str) -> dict:
-    """Truth for one run: ledger state + live heartbeat (mid-run) +
-    terminal manifest summary when done."""
+    """Read one run's ledger state, live heartbeat, terminal manifest, and exact tokens/trainable metrics; poll until done."""
     row = next((r for r in _led().list()
                 if r["run_id"] == run_id), None)
     if row is None:
@@ -822,31 +790,24 @@ def job_status(run_id: str) -> dict:
                 "status": m.get("status"), "training": m.get("training"),
                 "artifacts": sorted(m.get("artifacts", {}))[:12],
                 "problems": m.get("problems")}
+        text = _run_log_text(run_id, row)
+        if text:
+            from orchestrator import metrics
+            out["training_metrics"] = metrics.training_metrics(
+                run_id, text, out.get("heartbeat"))
     except Exception as e:                              # noqa: BLE001
         out["lane_error"] = str(e)[:200]
     return out
 
 
-@mcp.tool
+@mcp.tool(title="Submit Stage")
 def submit_stage(kind: str, from_run: str, base_model: str | None = None,
                  provider: str = "local", max_runtime: int = 3600,
                  max_cost: float | None = None, dry: bool = False,
                  fresh_holdout: bool = False,
                  score_base: bool = False,
                  leg: str = "") -> dict:
-    """Post-process a finished run: kind merge (needs base_model) | onnx
-    | int8 | awq (GPU; calibrates on the source run's dataset). Cloud
-    local (on-site 3xGPU K8s Jobs) by default; provider=runpod is the
-    cloud fallback. Budget defaults are derived per stage (estimate = rate x
-    est-minutes x margin); the rate ceiling refuses oversized cards.
-    Non-blocking; track with job_status(). Stage outputs chain as the
-    next stage's from_run. fresh_holdout (holdout kind): re-split the
-    lineage's domain corpus under the CURRENT bucketing law and score
-    that — the trend rebase across the v1->v2 seam (c3d7027).
-    leg (merge|holdout on a PAIR run): the <slug>/ adapter subdir to
-    stage (4c7a3e tars store both legs; the base auto-resolves from
-    that leg's recipe). Unknown/missing leg on a pair input REFUSES
-    with the choices; --leg on a flat run REFUSES."""
+    """Submit a non-blocking stage (merge/onnx/int8/awq) on a finished run; poll job_status(run_id)."""
     holder: dict = {}
     gate = threading.Event()
 
@@ -877,28 +838,12 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
     return {"error": "stage did not register within 60s"}
 
 
-@mcp.tool
+@mcp.tool(title="Convert Model")
 def convert_model(from_run: str, format: str = "gguf",
                   provider: str = "local", max_runtime: int = 3600,
                   max_cost: float | None = None, dry: bool = False,
                   leg: str = "") -> dict:
-    """Convert a finished run's merged model to a deployable format. The
-    conversion surface, distinct from the generic submit_stage: `format`
-    names the TARGET (gguf today; awq/onnx/int8 ride submit_stage directly),
-    and the tool refuses an unwired format BEFORE any ledger row or pod.
-
-    gguf: converts the from-run's MERGED bf16/f32 dir to GGUF via the
-    STAGE_SPECS["gguf"] recipe (convert_gguf.py -> convert_hf_to_gguf.py +
-    llama-quantize, q4_k_m default). Converts from merges ONLY — an AWQ /
-    compressed-tensors input is refused (quant-of-a-quant, families law).
-    Non-blocking; track with job_status(). Stage outputs chain as the next
-    stage's from_run.
-
-    TOOLING CAVEAT: the gguf converter + quantizer live in the llama tree,
-    not the postproc image — the exec env must carry them (see the gguf
-    stage's tooling law). Until the engines/llama image is published, run
-    provider=local on a board with the tree; a runpod gguf stage would die
-    at 'convert_hf_to_gguf.py not found'."""
+    """Convert a finished run's merged model to gguf (non-blocking); poll job_status(run_id)."""
     if format.strip().lower() != "gguf":
         return {"status": "error",
                 "error": f"convert format {format!r} not wired yet "
@@ -939,10 +884,9 @@ def row_provider(run_id: str) -> str:
     return (row or {}).get("provider") or "local"
 
 
-@mcp.tool
+@mcp.tool(title="Job Logs")
 def job_logs(run_id: str, tail: int = 100) -> dict:
-    """Training log: prefer local harvest (runs/<id>/run.log), else the
-    lane copy. tail = last N lines."""
+    """Read the last N lines of a run's training log from local disk or the lane."""
     local = ROOT / "runs" / run_id / "run.log"
     raw = local.read_bytes() if local.is_file() else _lane_get(
         f"runs/{run_id}/run.log", row_provider(run_id))
@@ -953,10 +897,9 @@ def job_logs(run_id: str, tail: int = 100) -> dict:
     return {"run_id": run_id, "lines": lines[-tail:]}
 
 
-@mcp.tool
+@mcp.tool(title="List Runs")
 def list_runs(limit: int = 20) -> dict:
-    """Recent runs: lane index first (UI-facing, cross-controller truth),
-    local ledger as fallback for runs the lane never saw."""
+    """List recent runs from the lane index, falling back to the local ledger."""
     try:
         from orchestrator import progress as prog
         rows = prog.read_index("runpod", limit=limit)
@@ -971,24 +914,24 @@ def list_runs(limit: int = 20) -> dict:
                      for r in rows]}
 
 
-@mcp.tool
+@mcp.tool(title="List Pods")
 def list_pods(provider: str = "local") -> dict:
-    """Live provider instances (capacity census; compare with list_runs)."""
+    """List live provider instances to audit capacity against list_runs."""
     return {"pods": [{"id": i.id, "status": i.status, "name": i.name,
                       "gpu": i.gpu_type, "price_hr": i.price_hr}
                      for i in get_provider(provider).list_instances()]}
 
 
-@mcp.tool
+@mcp.tool(title="Terminate Pod")
 def terminate_pod(instance_id: str, provider: str = "local") -> dict:
-    """Force-terminate one instance (budget emergency / orphan cleanup)."""
+    """Force-terminate one provider instance for budget emergencies or orphan cleanup."""
     return {"id": instance_id,
             "terminated": get_provider(provider).terminate(instance_id)}
 
 
-@mcp.tool
+@mcp.tool(title="Doctor")
 def doctor(provider: str = "local") -> dict:
-    """Orphan sweep: live pods with no ledger claim (billable leaks)."""
+    """Find orphan live pods with no ledger claim (billable leaks)."""
     live = {i.id: i for i in get_provider(provider).list_instances()}
     claimed = {r["instance_id"] for r in _led().list()
                if r["instance_id"]}
@@ -997,10 +940,9 @@ def doctor(provider: str = "local") -> dict:
     return {"live_pods": len(live), "orphans": orphans}
 
 
-@mcp.tool
+@mcp.tool(title="Refresh Corpora")
 def refresh_corpora() -> dict:
-    """git pull the corpora checkout (new data -> fresh expansion next
-    submit). CORPORA_DIR must point at a git clone."""
+    """Run git pull on the corpora checkout so the next submit sees new data."""
     d = os.environ.get("CORPORA_DIR", "")
     if not d or not (Path(d) / ".git").is_dir():
         return {"error": f"CORPORA_DIR={d!r} is not a git checkout"}
@@ -1009,11 +951,9 @@ def refresh_corpora() -> dict:
     return {"rc": r.returncode, "out": (r.stdout or r.stderr).strip()[:300]}
 
 
-@mcp.tool
+@mcp.tool(title="Reconcile")
 def reconcile(run_id: str | None = None) -> dict:
-    """Re-attach the orchestrator to an OPEN run (state not terminal) and
-    finish it: poll lane -> harvest -> terminate instance. Use after a
-    crash/restart dropped the watch loop; run_id None = most recent open."""
+    """Re-attach a crashed controller's watch to an open run and finish harvest and termination."""
     holder: dict = {}
     gate = threading.Event()
 
@@ -1052,34 +992,25 @@ def resume_open_runs() -> int:
     return len(rows)
 
 
-@mcp.tool
+@mcp.tool(title="Run Progress")
 def run_progress(run_id: str) -> dict:
-    """wandb-lite view (SPEC 14): ledger state + live heartbeat + durable
-    progress history + recent lifecycle events. Cheap to poll; the
-    heartbeat (status.json) is in-pod truth, progress.jsonl is the trail."""
+    """Poll cheap progress: ledger state, heartbeat, history, and recent lifecycle events for a run."""
     snap = progress.snapshot(run_id)
     snap["events"] = notify.recent(limit=12, run_id=run_id)
     return snap
 
 
-@mcp.tool
+@mcp.tool(title="Verify")
 def verify(run_id: str | None = None, live: bool = False,
            recompute: bool = False) -> dict:
-    """Sanity check one run (default: most recent): does what the pod
-    TRAINED ON match what we THINK it trained on? Cross-checks ledger
-    record -> lane payload -> agent-attested hashes (dataset sha/lines,
-    config, exact image), plus corpora/recipe drift. 'ok' is False iff a
-    leg disagrees. recompute re-expands the domain first (slow, exact).
-    """
+    """Verify a run's attested dataset, config, and image hashes against ledger, lane, and corpora."""
     from orchestrator import provenance
     return provenance.verify_run(run_id, live=live, recompute=recompute)
 
 
-@mcp.tool
+@mcp.tool(title="Families")
 def families(base_model: str | None = None) -> dict:
-    """Family capability registry (SPEC 13al): what serving targets each
-    base-model family supports, as gated data with run-id evidence. With
-    base_model: that family's verdicts; without: the whole registry."""
+    """Read serving-target verdicts for one base-model family, or the whole registry."""
     from orchestrator import families as fam
     if base_model:
         f = fam.family_for(base_model)
@@ -1091,20 +1022,16 @@ def families(base_model: str | None = None) -> dict:
     return {"families": fam.registry()}
 
 
-@mcp.tool
+@mcp.tool(title="Eval History")
 def eval_history(model: str | None = None, limit: int = 20) -> dict:
-    """Recorded bench scores (SPEC 13am): the cross-round table — every
-    `qtrain bench --record` lands here keyed by (model, host, run)."""
+    """List recorded bench scores, optionally filtered by model, newest first."""
     return {"evals": _led().list_evals(model=model, limit=limit)}
 
 
-@mcp.tool
+@mcp.tool(title="Wait for Events")
 def wait_for_events(since: float = 0.0, timeout: int = 300,
                    run_id: str | None = None) -> dict:
-    """Long-poll the lifecycle feed: blocks until events newer than `since`
-    (a prior response's cursor) appear, or timeout. MCP clients get
-    notification semantics without busy-polling job_status; webhooks
-    (QTRAIN_WEBHOOK_URL) carry the same events across hosts."""
+    """Long-poll lifecycle events after a cursor until new events arrive or timeout."""
     deadline = time.time() + min(max(timeout, 0), 600)
     while True:
         fresh = [e for e in notify.recent(limit=100, run_id=run_id)
@@ -1124,52 +1051,34 @@ def progress_resource(run_id: str) -> str:
     return json.dumps(progress.snapshot(run_id), default=str)
 
 
-@mcp.tool
+@mcp.tool(title="Reap Pods")
 def reap_pods(provider: str = "local", dry: bool = True) -> dict:
-    """Idempotency hygiene: terminate live GPUs with no active task
-    behind them (terminal claims, stale run-suffix pods). DRY by
-    default; only pods OUR naming scheme made (kind-first train-/awq/…,
-    or legacy trainer-) are ever candidates; unclaimed
-    pods are kept unless QTRAIN_REAP_UNCLAIMED=1 declares a single
-    controller."""
+    """Terminate stray GPUs with no active task (dry-run by default; pass dry=False to reap)."""
     return dispatch.reap(provider, dry=dry)
 
 
-@mcp.tool
+@mcp.tool(title="Janitor Pass")
 def janitor_pass(provider: str = "local", dry: bool = True) -> dict:
-    """One idempotency sweep: reap stray pods, relaunch stale
-    never-launched runs, and HEAL open rows past their pod deadline
-    (harvest a terminal lane, else fail the row + terminate its zombie
-    pod). This is the backstop for a dead watcher while the deadman's
-    kill endpoint stays inert; bin/supervise runs it on a timer."""
+    """Run one idempotent sweep to reap stray pods, relaunch stale runs, and heal open rows."""
     return dispatch.janitor_once(provider, dry=dry)
 
 
-@mcp.tool
+@mcp.tool(title="Preflight Report")
 def preflight_report(kind: str = "train", provider: str = "local",
                      max_price_hr: float | None = None,
                      max_runtime: int = 3600,
                      pair: bool = False,
                      pair_mode: str = "concurrent") -> dict:
-    """Read-only launch decision (SPEC 13p): fitting cards, cost estimate,
-    kill threshold, budget gate verdicts. Launches nothing, writes
-    nothing — answers 'what would this cost, on what' before committing.
-    pair=True shows the CO-TENANT fit. pair_mode selects the floor:
-    "concurrent" (48GB — 2 legs + 2 CUDA ctx alive at once) or
-    "sequential" (24GB — legs chained one at a time, serialized wall
-    clock). d009dd: the 48GB class returned NO INSTANCES across 8 waves
-    / 1800s in this volume's DC while 24GB had supply, so sequential is
-    the mode that actually gets a pod."""
+    """Estimate fit, cost, kill threshold, and budget verdicts without launching anything."""
     return dispatch.preflight(kind, provider=provider,
                               max_price_hr=max_price_hr,
                               max_runtime=max_runtime, pair=pair,
                               pair_mode=pair_mode)
 
 
-@mcp.tool
+@mcp.tool(title="Budget Report")
 def budget_report(provider: str = "local") -> dict:
-    """Spend visibility: live balance, open-run projections vs the cap,
-    per-kind observed medians (self-calibrated from real runs)."""
+    """Read live spend: balance, open projections, and observed per-kind runtimes."""
     from orchestrator import budget as bud
     led = _led()
     bal = None
@@ -1193,29 +1102,19 @@ def budget_report(provider: str = "local") -> dict:
                  for k in bud._obs() if (v := bud.obs_minutes(k))}}
 
 
-@mcp.tool
+@mcp.tool(title="Lane Hygiene")
 def lane_hygiene(bad_shas: list[str] | None = None,
                  apply: bool = False) -> dict:
-    """Lane quota housekeeping (SPEC (ar)): delete ONLY proven junk —
-    orphan .part objects under terminal runs and artifacts.tar.gz whose
-    manifest records a sha256 in bad_shas. Manifests are evidence, never
-    candidates; every delete is verified (HEAD must answer 404).
-    apply=False (default) returns the plan and touches nothing."""
+    """Delete proven-junk lane objects (plan-only by default; pass apply=True to delete)."""
     from orchestrator import hygiene
     return hygiene.sweep(bad_shas=set(bad_shas or ()), apply=apply)
 
 
-@mcp.tool
+@mcp.tool(title="Bench Models")
 def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
                  max_tokens: int = 64, limit: int | None = None,
                  bench_file: str | None = None) -> dict:
-    """Question-matrix benchmark against OpenAI-compatible endpoints
-    (identity/feeling/voice/instruction/json/world + rule checks, TTFT +
-    tok/s from the stream, models auto-discovered via /v1/models).
-    limit caps the merged suite to the first N questions (bounded stage
-    cost; None = the full merged corpora suite).
-    Returns a markdown table + raw rows — run it on the facade URL to
-    cover every model behind the router in one pass."""
+    """Benchmark OpenAI-compatible endpoints on the question suite; limit caps questions to bound cost."""
     from orchestrator import bench
     cfg = {"urls": urls, "repeats": repeats, "timeout": timeout,
            "max_tokens": max_tokens}
@@ -1227,16 +1126,34 @@ def bench_models(urls: list[str], repeats: int = 2, timeout: int = 90,
     if limit is not None and int(limit) > 0:
         qs = cfg.get("questions") or bench.suite_questions() or bench.DEFAULT_QUESTIONS
         cfg["questions"] = qs[: int(limit)]
+    qs = cfg.get("questions") or bench.DEFAULT_QUESTIONS
     rows = bench.run(cfg)
-    return {"table": bench.table(rows), "rows": rows}
+    qmap = {q.get("id"): q for q in qs}
+    summary: dict = {}
+    for r in rows:
+        key = f"{r.get('model')}@{r.get('host')}"
+        sm = summary.setdefault(key, {"model": r.get("model"),
+                                      "host": r.get("host"),
+                                      "passed": 0, "total": 0,
+                                      "by_bucket": {}, "by_check": {}})
+        ok = r.get("pass") == "PASS"
+        sm["total"] += 1
+        sm["passed"] += int(ok)
+        q = qmap.get(r.get("q")) or {}
+        for field in ("bucket", "check"):
+            val = str(q.get(field) or "unknown").split(":")[0]
+            d = sm[f"by_{field}"].setdefault(val, {"passed": 0, "total": 0})
+            d["total"] += 1
+            d["passed"] += int(ok)
+    for sm in summary.values():
+        sm["pass_rate"] = round(sm["passed"] / max(1, sm["total"]), 4)
+    return {"table": bench.table(rows), "rows": rows,
+            "summary": list(summary.values())}
 
 
-@mcp.tool
+@mcp.tool(title="Rebuild Run Index")
 def rebuild_run_index(provider: str = "local") -> dict:
-    """Rebuild runs/index.jsonl on the PVC lane from locally kept copies
-    (manifests + run.log + ledger). Idempotent; preserves index lines for
-    runs this controller never held. The UI's list view is that one
-    object — see SPEC 14c."""
+    """Rebuild the lane's runs index from local manifests, logs, and ledger records."""
     return progress.reindex(provider)
 
 
@@ -1312,16 +1229,11 @@ def _distill_run(argv: list[str]) -> dict:
         return {"raw": out[:2000]}
 
 
-@mcp.tool
+@mcp.tool(title="Synth Derive")
 def synth_derive(codes: list[str] | None = None, systems: list[str] | None = None,
                  per_code: int = 4, limit: int = 0, background: bool = True,
                  out: str | None = None, tmp: str | None = None) -> dict:
-    """P2/P23 mutation synthesis: valid IR → exactly-one-error mutants
-    (15-rule rulebook, E1–E7), emitted as derived invalid-program/repair
-    templates + dpo.jsonl preference pairs. Every template is preflighted
-    by the Pass-1 checker + fixture executor before it lands — yield
-    report in stats. background=True (default): full-corpus runs take
-    minutes; poll synth_status(job_id)."""
+    """Synthesize one-error IR mutants and DPO pairs; background by default, poll synth_status."""
     argv = ["derive", "--per-code", str(per_code), "--limit", str(limit)]
     if codes:
         argv += ["--codes", ",".join(codes)]
@@ -1347,27 +1259,21 @@ def synth_derive(codes: list[str] | None = None, systems: list[str] | None = Non
             "note": "poll synth_status(job)"}
 
 
-@mcp.tool
+@mcp.tool(title="Synth Abstain")
 def synth_abstain(per_code: int = 2, out: str | None = None) -> dict:
-    """P12: NOT-DERIVABLE rows — drop one fact from nl-to-ir graphs and
-    emit a refusal row only where the fixture executor proves the program
-    can no longer derive the answer (0 rows). Anti-hallucination data."""
+    """Generate refusal rows for facts a program can no longer derive (anti-hallucination)."""
     argv = ["abstain", "--per-code", str(per_code)]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Graph")
 def synth_graph(ttl_path: str, domain: str | None = None,
                 max_facts: int = 50, out: str | None = None,
                 decoys: int = 6, max_each: int = 6,
                 dpo_out: str | None = None) -> dict:
-    """P4/P6/P12 over REAL knowledge: a .ttl file (or directory of them,
-    e.g. rmcp-extract funnel output) becomes graph QA / hop-ladder /
-    abstention scenario templates — every answer is RECOMPUTED by the
-    closed-world fixture executor, never typed. This is the knowledge↔
-    cognition bridge: the same graph teaches facts and reasoning."""
+    """Turn a TTL knowledge graph into oracle-gated QA, hop, and abstention templates."""
     if not Path(ttl_path).exists():
         return {"error": f"no such ttl path: {ttl_path}"}
     argv = ["graph", ttl_path, "--max-facts", str(max_facts),
@@ -1381,29 +1287,19 @@ def synth_graph(ttl_path: str, domain: str | None = None,
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Bench")
 def synth_bench(eval_dir: str, per: int = 40, out: str | None = None) -> dict:
-    """Layer E: BUILD the execution-graded construction bench from an EVAL
-    dataset dir (never train — the r1 yardstick was soaked in train rows).
-    Every row carries its ctx + gold IR under check 'exec': the runner
-    parses the model's answer, executes it against the SAME closed-world
-    fixture as the gold, and passes only when every channel agrees.
-    Golds that do not execute to an observable channel are dropped at
-    build time, LOUD by bucket. Score it: qtrain bench --config <out>."""
+    """Build an execution-graded bench from an eval dataset directory (never train data)."""
     argv = ["bench", "--dir", eval_dir, "--per", str(per)]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Fuse")
 def synth_fuse(ttl_path: str, domain: str = "construction",
                out: str | None = None, clusters: int = 24) -> dict:
-    """P13 blended-document synthesis: clause codes (P1.2, 8.1.2) shared
-    by >=2 graphs fuse into ONE ctx via sameAs + sourceDoc joins, and the
-    cross-document families generate — which-docs (set), hop-through,
-    abstain-after-cutting-the-join. Point it at ONE split's graph dir:
-    fusion across G7 is refused by construction, never by policy."""
+    """Fuse multi-graph clause codes into one context and generate cross-document templates."""
     if not Path(ttl_path).exists():
         return {"error": f"no such ttl path: {ttl_path}"}
     argv = ["fuse", ttl_path, "--domain", domain,
@@ -1413,41 +1309,25 @@ def synth_fuse(ttl_path: str, domain: str = "construction",
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Audit")
 def synth_audit() -> dict:
-    """P28/P29/P31 corpus health: template coverage by task family,
-    phrasing-entropy ratios (combinatorial-vs-semantic variety),
-    final-IR near-duplicate pairs, derived inventory."""
+    """Audit corpus health: task coverage, phrasing entropy, near-duplicates, derived inventory."""
     return _synth_run(["audit"])
 
 
-@mcp.tool
+@mcp.tool(title="Synth Manifest")
 def synth_manifest(out: str | None = None) -> dict:
-    """Phase-0 kernel lineage: content-address every derived template +
-    the oracle source digests (FRAMEWORK L3: checker changes invalidate
-    downstream rows). Writes derived/manifest.json, returns derived@h."""
+    """Content-address derived templates and oracle digests, writing derived/manifest.json."""
     argv = ["manifest"]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Bundle")
 def synth_bundle(domain: str = "cognition", out: str | None = None,
                  forms: int = 1, distill_run: str | None = None) -> dict:
-    """Close the synthesis→training lane: expand all derived templates into
-    $CORPORA_DIR/datasets/<domain>/*.jsonl (diagnosis/repair/abstain/graph)
-    + preference.jsonl, and report the dataset@hash ids the qtrain pipeline
-    consumes. Then submit_training(domain=..., recipe=...).
-    forms=2-3 mints natural-English SURFACE FORMS per covered row (the
-    transfer cure, KB-LANE 14/15): variants inherit ctx/gold/bucket and
-    pass the same per-row oracle recheck; the bundle report carries
-    per-bucket surface coverage. Default 1 = today's bytes exactly.
-    distill_run: optional path to a synth_distill run dir (under
-    generate/derived/distill/). When given, its students.jsonl + manifest
-    are read and reported as a distillation slice alongside the bundle, so
-    teacher→student rejection-sampled rows can be stamped and submitted as
-    a separate domain slice via prepare-domain + submit_training."""
+    """Expand derived templates into trainable corpora datasets with optional surface forms and distillation."""
     argv = ["bundle", "--domain", domain]
     if forms > 1:
         argv += ["--forms", str(forms)]
@@ -1481,44 +1361,29 @@ def synth_bundle(domain: str = "cognition", out: str | None = None,
     return report
 
 
-@mcp.tool
+@mcp.tool(title="Synth Augment")
 def synth_augment(path: str, forms: int = 3, out: str | None = None) -> dict:
-    """Retrofit 2-3 natural-English SURFACE FORMS per row onto an
-    existing stamped bundle jsonl/dir — the phase-0 transfer cure
-    (KB-LANE 14/15): variants share the base row's ctx, gold, bucket
-    and holdout side (the split law keys on bytes variants never
-    touch), only the request wording moves, by the deterministic
-    tables that built the diagnostic twin. Reports coverage per file;
-    uncovered rows ship single-form, COUNTED not silent. For fresh
-    bundles use synth_bundle(domain=..., forms=N) — same tables plus
-    the per-variant oracle recheck."""
+    """Add natural-English surface forms to an existing stamped bundle; reports per-file coverage."""
     argv = ["augment", path, "--forms", str(forms)]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Status")
 def synth_status(job: str) -> dict:
-    """Result of a background synth job (synth_derive). Also lists live
-    jobs when job is empty."""
+    """Read a background synth job's result, or list live jobs when job is empty."""
     if not job:
         return {"jobs": {k: v.get("state") for k, v in _SYNTH_JOBS.items()}}
     return {"job": job, **_SYNTH_JOBS.get(job, {"state": "unknown"})}
 
 
-@mcp.tool
+@mcp.tool(title="Synth Sample")
 def synth_sample(url: str, model: str = "kandi", k: int = 4, limit: int = 50,
                  task: str | None = None, dataset: str | None = None,
                  temperature: float = 0.8, max_tokens: int = 512,
                  ledger: str = "current") -> dict:
-    """R4 student-side RFT: prompts from derived templates, completions
-    from a served OpenAI-compatible endpoint, kept only if the fleet
-    oracle accepts them (check_record per task family). The recursion
-    half: student output becomes data only through the verifier.
-    WP-1: every completion (passer or reject) is appended to the
-    ledger tmp/synth/rft/ledger-<ledger>.jsonl with FULL text before
-    filtering — replay can rebuild any dataset with zero model calls."""
+    """Sample and filter student completions from an OpenAI-compatible endpoint via the oracle."""
     return _synth_run(["sample", "--url", url, "--model", model,
                        "--k", str(k), "--limit", str(limit),
                        "--temperature", str(temperature),
@@ -1528,14 +1393,10 @@ def synth_sample(url: str, model: str = "kandi", k: int = 4, limit: int = 50,
                       + (["--dataset", dataset] if dataset else []))
 
 
-@mcp.tool
+@mcp.tool(title="Synth Replay")
 def synth_replay(ledger: str, out: str, s: int | None = 1,
                  family: str | None = None, trace: bool = False) -> dict:
-    """WP-1 replay: rebuild a dataset from a sampling ledger WITHOUT
-    calling any model — the provenance guarantee. s=1 emits SFT rows
-    ({"messages"}), s=0 emits DPO pairs ({"messages","rejected"}),
-    s omitted emits everything. trace=True (WP-2) prepends the
-    teacher's reasoning to the assistant turn."""
+    """Rebuild a dataset from a sampling ledger with no model calls; s=1 SFT, s=0 DPO."""
     argv = ["replay", "--ledger", ledger, "--out", out]
     if s is not None:
         argv += ["--s", str(s)]
@@ -1546,39 +1407,32 @@ def synth_replay(ledger: str, out: str, s: int | None = 1,
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Ledger Stats")
 def synth_ledger_stats(ledger: str, family: str | None = None) -> dict:
-    """WP-1 durable yield report from a ledger: per-family pass/reject
-    counts, reject buckets, trace coverage. No model, no oracle — the
-    grades are already in the rows."""
+    """Report per-family pass/reject counts and trace coverage from a sampling ledger."""
     argv = ["ledger-stats", "--ledger", ledger]
     if family:
         argv += ["--family", family]
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Mix")
 def synth_mix(sources: str, name: str, rows: int = 4000, seed: int = 7) -> dict:
-    """R5 data-mixing regression primitive: weighted merge of PREPARED
-    datasets (run prepare-domain per source) into datasets/<name>/ with a
-    seeded, content-addressed manifest. The mixing-law experiment tool."""
+    """Merge prepared datasets into a seeded, content-addressed mix for regression experiments."""
     return _synth_run(["mix", "--sources", sources, "--rows", str(rows),
                        "--seed", str(seed), "--name", name])
 
 
-@mcp.tool
+@mcp.tool(title="Synth Grade")
 def synth_grade(path: str, out: str | None = None) -> dict:
-    """R7-ready RLVR reward oracle: grade a jsonl of {messages} rows
-    against the derived templates' fleet contract — (s, r) pairs WITHOUT
-    model weights. This is the exact reward function the GRPO loop will
-    reuse."""
+    """Grade message rows against derived-template contracts to produce RLVR reward pairs."""
     argv = ["grade", path]
     if out:
         argv += ["--out", out]
     return _synth_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Distill")
 def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
                   teacher_key: str | None = None,
                   checks: str = "none", k: int = 8,
@@ -1588,17 +1442,7 @@ def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
                   background: bool = False,
                   kd: bool = False,
                   kd_temperature: float = 1.0) -> dict:
-    """P9/P22 teacher→student distillation: rejection sampling (default)
-    or KD soft-target (--kd). For each prompt, sample k teacher
-    completions; rejection sampling keeps oracle-passers only, KD weights
-    all candidates by softmax(soft_score / kd_temperature). Returns the
-    run report incl. pass_rate / mean_soft_score and gate decision.
-
-    prompts: path to JSONL {id, text, checks?} rows (or '-' for stdin).
-    kd: use KD soft-target distillation instead of rejection sampling.
-    kd_temperature: KD softmax temperature (lower = sharper weights).
-    teacher_key defaults to env GROQ_API_KEY. out defaults to
-    generate/derived/distill under $CORPORA_DIR."""
+    """Distill a teacher into student data via rejection sampling or KD; background polls synth_status."""
     argv = [prompts, "--teacher-url", teacher_url,
             "--teacher-model", teacher_model, "--k", str(k),
             "--temperature", str(temperature),
@@ -1629,41 +1473,30 @@ def synth_distill(prompts: str, teacher_url: str, teacher_model: str,
     return _distill_run(argv)
 
 
-@mcp.tool
+@mcp.tool(title="Synth Gaps")
 def synth_gaps(bench_path: str) -> dict:
-    """P7/R10 gap analysis: failed bench questions -> targeted synthesis
-    proposals (exact bin/synth commands). The outer loop's propose step."""
+    """Propose targeted synthesis commands from failed bench questions."""
     return _synth_run(["gaps", "--bench", bench_path])
 
 
-@mcp.tool
+@mcp.tool(title="Synth Gbnf")
 def synth_gbnf(out: str | None = None) -> dict:
-    """R3: emit the Graph IR GBNF grammar (one rule per line, llama.cpp/
-    vLLM compatible) for guided decoding. Syntax becomes a decode-time
-    guarantee; serve with --guided-decoding-backend or sampling_params
-    extra_body guided_grammar."""
+    """Emit the Graph IR GBNF grammar for llama.cpp or vLLM guided decoding."""
     return _synth_run(["gbnf", "--out", out] if out else ["gbnf"])
 
 
-@mcp.tool
+@mcp.tool(title="Synth Merge")
 def synth_merge(base: str, adapters: str, method: str = "ties",
                 density: float = 0.5) -> dict:
-    """R6 merge-algebra config generator (mergekit: ties/dare_ties/
-    slerp): compose persona x domain x cognition LoRA tracks into ONE
-    merged adapter = single-LoRA serving. Returns the config; the
-    execution rides the stage/pod lane."""
+    """Generate a mergekit config to combine persona, domain, and cognition adapters into one."""
     return _synth_run(["merge", "--base", base, "--adapters", adapters,
                        "--method", method, "--density", str(density)])
 
 
-@mcp.tool
+@mcp.tool(title="Synth Contrasts")
 def synth_contrasts(domain: str = "queer", behaviors: str | None = None,
                     limit: int = 400) -> dict:
-    """R14 contrast-set factory (ORACLES.md §2): labeled doing/not-doing
-    pairs from verified artifacts (ir-valid from DPO couples, abstain from
-    refusal rows) and persona datasets via bench-grammar checks
-    (self-name/emoji/json). This is the fuel the ablate/steering stage
-    consumes — behaviors to remove, add, or dial."""
+    """Build labeled doing/not-doing contrast pairs for ablate and steering stages."""
     argv = ["contrasts", "--domain", domain, "--limit", str(limit)]
     if behaviors:
         argv += ["--behaviors", behaviors]
@@ -1673,18 +1506,10 @@ def synth_contrasts(domain: str = "queer", behaviors: str | None = None,
 # --------------------------------------------------------- KB lane (KB-LANE.md)
 
 
-@mcp.tool
+@mcp.tool(title="Ingest Put")
 def ingest_put(domain: str, path: str, name: str | None = None,
                hook: bool = False, flow: str = "unset") -> dict:
-    """KB-LANE §3: drop a source document (pdf/docx/xlsx/md) into the
-    vault under <store>/<domain>/. The DAV PUT IS the trigger — rmcp-files
-    notifies the extract sidecar (hub match: [vault]); docling → markdown
-    twin → rule-gated sem TTLs. hook=True adds a direct POST /hooks/vault
-    (same-node only: the sidecar binds 127.0.0.1, invariant 5). Returns
-    the receipt (source path + sha256) — poll ingest_status for truth.
-    flow sets the KB-LANE L5 classification (kb|rag|weights|forbidden)
-    ON THE RECEIPT, at drop time: a merged adapter cannot retract, so
-    only weights-flow sources may later reach a training dataset."""
+    """Drop a source document into the KB vault and return its receipt; poll ingest_status."""
     from orchestrator import ingest
     try:
         return ingest.put_file(path, domain, name=name, hook=hook, flow=flow)
@@ -1692,13 +1517,9 @@ def ingest_put(domain: str, path: str, name: str | None = None,
         return {"error": str(e)}
 
 
-@mcp.tool
+@mcp.tool(title="Ingest Status")
 def ingest_status(source: str) -> dict:
-    """Funnel truth for one vault source via its `.info` twin: state
-    pending|stale|ok, extractor, artifact presence, and PER-RULE verdicts
-    (ok/failed/skipped + detail). Staleness is ONE compare: info.sourceEtag
-    vs files.head(source) now. Never silent: envelope-only extractions are
-    visible, missing rules are reported — pull refuses to mint from holes."""
+    """Read funnel status and per-rule extraction verdicts for one vault source."""
     from orchestrator import ingest
     try:
         return ingest.status(source)
@@ -1706,17 +1527,10 @@ def ingest_status(source: str) -> dict:
         return {"error": str(e)}
 
 
-@mcp.tool
+@mcp.tool(title="Ingest Pull")
 def ingest_pull(source: str, domain: str = "construction",
                 include_prov: bool = False) -> dict:
-    """The funnel→kernel bridge (FRAMEWORK §6 graphs.query dependency):
-    merge this source's OK `*.sem.<rule>.ttl` siblings, canonicalize
-    (sorted merge, dedup facts — order-independent BY CONSTRUCTION),
-    hash → ttl@h (domain@sha16) → S3 graphs/<domain>/<sha16>.ttl +
-    index line (state/graphs.jsonl). Zero-fact graphs REFUSE. Idempotent:
-    same bytes → same hash → created=false. Hand off to synth_graph
-    (P4/P6/P12) — the same graph teaches facts AND reasoning. KB-LANE D2:
-    provenance twin excluded by default (facts in WORLD, not metadata)."""
+    """Merge verified source TTLs into a canonical kernel graph for synth_graph."""
     from orchestrator import ingest
     try:
         return ingest.pull(source, domain, include_prov=include_prov)
@@ -1724,14 +1538,9 @@ def ingest_pull(source: str, domain: str = "construction",
         return {"error": str(e)}
 
 
-@mcp.tool
+@mcp.tool(title="Graphs Query")
 def graphs_query(ttl_h: str, ask: list[str]) -> dict:
-    """BGP ASK over a kernel graph: each pattern is "s p o" with ?vars,
-    qnames, literals, or `a`. Closed-world — answer False is the P12
-    abstain shape, and that honesty is WHY the matcher is a declared
-    subset: full-graph power lives in the funnel's SHACL/ASK gates, this
-    is lineage spot-checking. Reuses synth's parse_ttl (oracles reused,
-    never reimplemented)."""
+    """Run closed-world ASK patterns against a kernel graph to check facts."""
     from orchestrator import ingest
     try:
         return ingest.query(ttl_h, ask)
@@ -1739,38 +1548,101 @@ def graphs_query(ttl_h: str, ask: list[str]) -> dict:
         return {"error": str(e)}
 
 
-@mcp.tool
+@mcp.tool(title="Evidence Audit")
 def evidence_audit(domain: str | None = None) -> dict:
-    """Durable-evidence witness (SPEC (bc)): HEAD every artifact-claiming
-    row on the lane — ok / restore_first (lane lost, local mirror is the
-    SOLE copy — restore it!) / missing (gone everywhere; no claims may
-    depend on it). The c7cde2 trap, turned into a periodic verb. Mirrors
-    `qtrain evidence-audit` (parity law)."""
+    """Check every artifact-claiming lane row for presence, local-mirror restore, or loss."""
     from orchestrator import evidence
     return evidence.audit(domain or None)
 
 
-@mcp.tool
+@mcp.tool(title="Trend")
 def trend(domain: str, limit: int = 24) -> dict:
-    """Holdout-NLL trend for a domain (SPEC (az)): reads ONLY the
-    gate-required holdout.json artifacts, groups runs by split SHA —
-    comparison across shas is REFUSED, not averaged (era labels are
-    inadmissible; the sha is the unit). --score-base rows carry the
-    persona+base pair in one artifact with a per-row bootstrap CI;
-    train-curve shape (plateau/spikes/gap) rides it when run.log was
-    mirrored. Mirrors `qtrain trend` (parity law)."""
+    """Read holdout-NLL trends for a domain grouped by split hash, with train-curve shape."""
     from orchestrator import quality
     return quality.trend_report(domain, limit=limit)
 
 
-@mcp.tool
+@mcp.tool(title="Graphs List")
 def graphs_list(domain: str | None = None) -> dict:
-    """Kernel index rollup: newest row per ttl@h (source lineage, rule
-    verdicts, triple/skip/collision counts). The index is regenerable
-    from S3; the bytes are the truth. gap-report surface for KB-LANE G2
-    (rule yield) until that ships into the sidecar's /healthz."""
+    """List kernel graphs with lineage, rule verdicts, and triple counts per ttl@h."""
     from orchestrator import ingest
     return {"graphs": ingest.list_graphs(domain)}
+
+
+@mcp.tool(title="Pod Diagnose")
+def pod_diagnose(pod: str = "", namespace: str = "quadra") -> dict:
+    """Inspect stuck/Pending/ContainerCreating pods: waiting reasons, hostPath volumes, events if RBAC allows."""
+    from urllib.parse import quote
+    from orchestrator.providers.local import LocalProvider
+    p = LocalProvider()
+    p.namespace = namespace
+    try:
+        if pod:
+            raw = p._api("GET", f"/api/v1/namespaces/{namespace}/pods/{pod}")
+            items = [json.loads(raw)]
+        else:
+            raw = p._api("GET", f"/api/v1/namespaces/{namespace}/pods")
+            items = json.loads(raw).get("items", [])
+    except Exception as e:                                # noqa: BLE001
+        return {"error": str(e)[:300], "namespace": namespace}
+    out = []
+    for it in items:
+        meta, spec, st = (it.get("metadata") or {},
+                          it.get("spec") or {}, it.get("status") or {})
+        name, phase = meta.get("name", ""), st.get("phase", "")
+        if not pod and phase in ("Running", "Succeeded"):
+            continue
+        waiting = []
+        for group in ("initContainerStatuses", "containerStatuses"):
+            for c in st.get(group) or []:
+                state = c.get("state") or {}
+                w = state.get("waiting") or state.get("terminated") or {}
+                if w:
+                    waiting.append({"container": c.get("name"),
+                                    "state": list(state)[0] if state else "",
+                                    "reason": w.get("reason", ""),
+                                    "message": (w.get("message") or "")[:240]})
+        vols = [{"name": v.get("name"),
+                 "hostPath": (v.get("hostPath") or {}).get("path")}
+                for v in spec.get("volumes") or [] if v.get("hostPath")]
+        age_s = None
+        if meta.get("creationTimestamp"):
+            try:
+                from datetime import datetime, timezone
+                ts = datetime.strptime(meta["creationTimestamp"],
+                                       "%Y-%m-%dT%H:%M:%SZ").replace(
+                                           tzinfo=timezone.utc)
+                age_s = int((datetime.now(timezone.utc) - ts).total_seconds())
+            except ValueError:
+                pass
+        item = {"pod": name, "phase": phase, "node": spec.get("nodeName"),
+                "age_s": age_s, "waiting": waiting,
+                "hostPath_volumes": vols}
+        try:
+            ev = json.loads(p._api(
+                "GET", f"/api/v1/namespaces/{namespace}/events?"
+                       f"fieldSelector=involvedObject.name%3D{quote(name)}"
+            ).decode())
+            item["events"] = [
+                {"reason": x.get("reason"), "message": (x.get("message") or "")[:240],
+                 "count": x.get("count")} for x in ev.get("items", [])[-5:]]
+        except Exception as e:                            # noqa: BLE001
+            item["events_unavailable"] = str(e)[:160]
+        hints = []
+        reasons = {w.get("reason") for w in waiting}
+        if "ContainerCreating" in reasons:
+            hints.append("ContainerCreating >5m: read events; FailedMount means a hostPath/PVC is missing on the scheduled node; do not wait hours.")
+        if "ImagePullBackOff" in reasons or "ErrImagePull" in reasons:
+            hints.append("image pull failed — check registry auth/digest; do not wait.")
+        if "CrashLoopBackOff" in reasons:
+            hints.append("read previous logs (pod logs --previous) before restarting.")
+        if hints:
+            item["hints"] = hints
+        out.append(item)
+    return {"namespace": namespace, "pods": out,
+            "note": "Pending/ContainerCreating pods older than a few minutes "
+                    "are broken, not slow; inspect events/volumes and fix or "
+                    "delete. Events may be RBAC-forbidden in this namespace."}
 
 
 # ------------------------------------------------------------- prompts ---
@@ -1782,10 +1654,9 @@ def graphs_list(domain: str | None = None) -> dict:
 # fetch often, pod censuses belong to the resource path) so orientation
 # is never stale boilerplate.
 
-@mcp.prompt
+@mcp.prompt(title="Orientation")
 def orientation() -> str:
-    """First contact with the training fleet: map, live state, and the
-    three moves every agent makes before anything else."""
+    """Orient to the fleet: map, live state, and first moves before any spend."""
     st = _live_state(skip_network=True)
     bud = st.get("budget", {})
     opens = st["runs"]["open"]
@@ -1837,10 +1708,9 @@ LIVE STATE (ledger/budget/lane, no provider calls):
    .replace("$lane_cap", str(st.get("lane", {}).get("cap_gb")))
 
 
-@mcp.prompt
+@mcp.prompt(title="Plan Training")
 def plan_training(domain: str = "") -> str:
-    """From zero to a training run, safely: the recipe->guard->preflight->
-    mini->real ladder for a domain, with the live checks between steps."""
+    """Plan a safe training run from recipe selection and guards through pilot and real submit."""
     return f"""\
 Plan a training run on this fleet — one ladder, no skipping:
 
@@ -1885,11 +1755,9 @@ memory floors (concurrent 48 GB / sequential 28 — sequential is the
 mode that ships), window belongs to data (mini never trims sequence_len)."""
 
 
-@mcp.prompt
+@mcp.prompt(title="Run Pipeline")
 def run_pipeline(from_run: str = "", domain: str = "") -> str:
-    """Full lifecycle orchestration: train -> merge -> quantize -> bench
-    -> register -> ship, with the gate at each hop and tonight's measured
-    prices/caps. The complex-agent path."""
+    """Walk the train, merge, quantize, bench, and ship pipeline with gates and cost guidance."""
     ctx = f"source run: {from_run}" if from_run else \
           "no source run yet — start at plan_training"
     return f"""\
@@ -1941,11 +1809,9 @@ Orchestration rules for a long session:
   dup-pod unchanged (a $0 answer, not a bug)."""
 
 
-@mcp.prompt
+@mcp.prompt(title="Status Report")
 def status_report() -> str:
-    """Interpret fleet state like an operator: every field's meaning,
-    the three truth layers (ledger/heartbeat/manifest), and what counts
-    as done."""
+    """Interpret live fleet state across ledger, heartbeat, and manifest truth layers."""
     st = _live_state(skip_network=True)
     return f"""\
 Live state (ledger/budget/lane):
@@ -1984,10 +1850,9 @@ Reading state like an operator:
   before the bytes)."""
 
 
-@mcp.prompt
+@mcp.prompt(title="Troubleshooting")
 def troubleshooting(run_id: str = "") -> str:
-    """Failure taxonomy with the named fix for each class — read this
-    BEFORE improvising; every class below has burned money already."""
+    """Diagnose common refusal and failure classes with their named fixes."""
     live = ""
     if run_id:
         try:
@@ -2044,6 +1909,62 @@ Refusal / failure taxonomy — each row: signature -> meaning -> fix.
   the SCORER's view of the bytes before blaming the model — tonight's
   1/227 was a grammar-shape collapse, and yardstick/gold mismatches
   announce themselves as silence. Read the rows, not the headline."""
+
+
+@mcp.prompt(title="Diagnose Dataset")
+def diagnose_dataset(domain: str = "", recipe: str = "") -> str:
+    """Terse pre-training dataset audit: loss-mask verdict, trainable share, shape counts, next action."""
+    return f"""\
+Before any training submit ({domain or 'domain?'}{', recipe ' + recipe if recipe else ''}):
+1. Call dataset_metrics(domain="{domain}", recipe="{recipe or ''}").
+2. GO only if loss_mask.verdict == "ok", context_as_target_rows == 0,
+   assistant_turns per row is 1, and estimate.trainable_share_pct is low
+   (answer-only user-shape ≈ 3-15%; assistant-context ≈ 85-95% = REFUSE).
+3. If verdict is context_as_target: do NOT submit or bypass the guard.
+   Repackage rows user-shape [user(ctx + blank line + question),
+   assistant(gold)] with tools/build_coach_corpus.py, rebuild, rerun
+   dataset_metrics.
+4. Then recipe_report -> preflight_report -> submit_training(dry=True)
+   -> submit_training(mini=True) -> real run.
+Exact tokens/trainable appears only after launch: call training_metrics(run_id)."""
+
+
+@mcp.prompt(title="Diagnose Run")
+def diagnose_run(run_id: str = "") -> str:
+    """Terse run triage: tokens/trainable share, loss/grad, stuck step, exact next tool."""
+    return f"""\
+Triage run {run_id or '<run_id>'} in this order:
+1. job_status(run_id) + training_metrics(run_id).
+2. If tokens.trainable_share_pct >= 50: code context_as_target_suspected —
+   context is being supervised (20261229: 89% => exec 5/50). Stop spending;
+   rebuild user-shape dataset, then retrain.
+   If <= 20: answer-only mask likely — keep going.
+3. Check loss/grad_norm: non_finite_loss or repeated last_gt_2x_min -> stop
+   and read job_logs; no verbose guessing.
+4. Step frozen with ping stale -> reconcile(run_id); manifest missing on a
+   terminal row -> job_logs(run_id) (finalize error, not training failure).
+5. Done only when job_status.state == "done" and manifest.status == "succeeded".
+Never narrate loss/quality from heartbeat alone."""
+
+
+@mcp.prompt(title="Diagnose Pod")
+def diagnose_pod(pod: str = "", namespace: str = "quadra") -> str:
+    """Terse stuck-pod triage: phase/waiting/hostPath/events and remediation."""
+    return f"""\
+Stuck pod triage ({namespace}/{pod or 'all non-Running'}):
+1. Call pod_diagnose(pod="{pod}", namespace="{namespace}").
+2. ContainerCreating/Pending > 5 min is broken, not slow. Read waiting.reason
+   and events:
+   - FailedMount / hostPath missing on node -> fix scheduler nodeSelector or
+     volume path; delete the stuck pod; do not wait hours.
+   - ImagePullBackOff/ErrImagePull -> check image digest + pull secret.
+   - CrashLoopBackOff -> read previous container logs before restarting.
+   - Pending with cannot allocate claims -> free the DRA/GPU claim or scale
+     down the holder.
+3. If events are RBAC-forbidden, report that missing capability instead of
+   guessing; use kubectl describe pod from a client with access.
+4. Remediate: apply manifest fix -> delete/recreate pod -> verify Ready 1/1.
+Report the evidence line (reason/message) for any fix."""
 
 
 # ------------------------------------------------------------------ serve
