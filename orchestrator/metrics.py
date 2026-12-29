@@ -188,8 +188,17 @@ def training_metrics(run_id: str, log_text: str,
                 "message": "last loss is NaN/Inf — stop and inspect the "
                            "recipe/data before burning more runtime",
             })
-    tr = last.get("tokens/trainable")
-    tt = last.get("tokens/total")
+    def _latest(key):
+        for p in reversed(pts):
+            if p.get(key) is not None and p.get(key) != "":
+                return p[key]
+        return None
+
+    # The final axolotl summary line has loss/train_loss only — tokens and
+    # optimizer metrics live on the last per-step line. Read each latest
+    # non-null value rather than only pts[-1].
+    tr = _latest("tokens/trainable")
+    tt = _latest("tokens/total")
     if tr is not None and tt:
         share = 100.0 * float(tr) / float(tt)
         out["tokens"] = {
@@ -214,6 +223,7 @@ def training_metrics(run_id: str, log_text: str,
                            "user-shape answer-only training.",
             })
     for k in ("grad_norm", "learning_rate", "ppl", "epoch"):
-        if last.get(k) is not None:
-            out[k] = last[k]
+        v = _latest(k)
+        if v is not None:
+            out[k] = v
     return out
