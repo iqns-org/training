@@ -145,11 +145,20 @@ class LocalProvider:
                         else yaml.safe_load(args[args.index("-f") + 1]))
             kind = manifest.get("kind", "")
             api_version = manifest.get("apiVersion", "")
-            if kind != "Job" or api_version != "batch/v1":
-                raise ProviderError(f"local apply: unsupported {api_version}/{kind}")
-            out = self._api("POST", f"/apis/batch/v1/namespaces/{ns}/jobs",
-                            body=json.dumps(manifest).encode())
-            return out.decode()
+            if kind == "Job" and api_version == "batch/v1":
+                out = self._api("POST", f"/apis/batch/v1/namespaces/{ns}/jobs",
+                                body=json.dumps(manifest).encode())
+                return out.decode()
+            if kind == "ModelLease" and api_version.startswith("quadra.iq/"):
+                lname = manifest.get("metadata", {}).get("name", "")
+                if self._get_modellease(ns, lname) is not None:
+                    return "unchanged"
+                out = self._api(
+                    "POST",
+                    f"/apis/quadra.iq/v1/namespaces/{ns}/modelleases",
+                    body=json.dumps(manifest).encode())
+                return out.decode()
+            raise ProviderError(f"local apply: unsupported {api_version}/{kind}")
         if len(args) >= 2 and args[0] == "get" and args[1] == "job":
             name = args[2]
             return self._api(
@@ -179,6 +188,25 @@ class LocalProvider:
             return self._api(
                 "DELETE", f"/apis/batch/v1/namespaces/{ns}/jobs/{name}"
                 "?propagationPolicy=Background").decode()
+        if args[:2] == ["get", "modellease"]:
+            name = args[2]
+            raw = self._get_modellease(ns, name)
+            if raw is None:
+                raise ProviderError(f"modellease {name} not found")
+            return json.dumps(raw)
+        if args[:2] == ["get", "modelleases"]:
+            return self._api("GET",
+                             f"/apis/quadra.iq/v1/namespaces/{ns}/modelleases").decode()
+        if args[:2] == ["delete", "modellease"]:
+            name = args[2]
+            try:
+                return self._api(
+                    "DELETE",
+                    f"/apis/quadra.iq/v1/namespaces/{ns}/modelleases/{name}").decode()
+            except ProviderError as e:
+                if "HTTP 404" in str(e):
+                    return ""
+                raise
         if args and args[0] == "logs":
             ref = args[1]
             name = ref.split("/", 1)[1] if "/" in ref else ref
@@ -345,6 +373,122 @@ class LocalProvider:
         except ProviderError:
             pass                          # already gone = success
 
+    def _get_modellease(self, ns: str, name: str) -> dict | None:
+        try:
+            return json.loads(self._api(
+                "GET",
+                f"/apis/quadra.iq/v1/namespaces/{ns}/modelleases/{name}").decode())
+        except ProviderError as e:
+            if "HTTP 404" in str(e):
+                return None
+            raise
+
+    def _lease_name(self, job: str, idx: int) -> str:
+        return f"{job}-gpu-{idx}"
+
+    def _ensure_lease_group(self, job: str, gpu_count: int, deadline_s: int) -> list[dict]:
+        """Request the fleet's GPU allocation plane: one ModelLease per GPU
+        under a shared `spec.workload` group (all-or-nothing batch admission).
+        The fleet controller owns the claims; we only ask for leases and wait
+        for each `status.claimRef` to be published before creating the Job."""
+        ns = self.namespace
+        n = max(1, int(gpu_count))
+        leases = []
+        for i in range(n):
+            lname = self._lease_name(job, i)
+            spec = {
+                "apiVersion": "quadra.iq/v1",
+                "kind": "ModelLease",
+                "metadata": {
+                    "name": lname,
+                    "namespace": ns,
+                    "annotations": {"quadra.iq/controller": "iq-fleet"},
+                    "labels": {
+                        "quadra.iq/controller": "iq-fleet",
+                        "quadra.iq/component": "trainer-lease",
+                        "quadra.iq/workload": job,
+                        "quadra.iq/role": f"gpu-{i}",
+                    },
+                },
+                "spec": {
+                    "grantee": {"model": lname, "zoo_ref": ""},
+                    "provisioner": "in-cluster",
+                    "pool": "big-gpu-pool",
+                    "shape": {"kind": "exclusive", "count": 1},
+                    "carrier": "trainer",
+                    "priority": {"tier": "train"},
+                    "profile": {"weights_mb": 24000, "kv_mb": 0, "ctx_mb": 0,
+                                "rss_mb": 0},
+                    "residency": {"min_ttl_s": 0, "idle_evict_s": 0},
+                    "tenancy": {"owner": "model-trainer"},
+                    "budget": {"wallclock_s": max(60, int(deadline_s))},
+                    "preemptible": True,
+                    "workload": job,
+                    "role": f"gpu-{i}",
+                },
+            }
+            self._kctl(["apply", "-f", "-"], stdin=json.dumps(spec).encode())
+            leases.append({"name": lname, "spec": spec,
+                           "claim": ""})
+        # Wait for the controller to render+publish each claim name.
+        wait_s = float(os.environ.get("LOCAL_LEASE_WAIT_S", "60"))
+        import time as _time
+        deadline = _time.time() + wait_s
+        while True:
+            pending = [l for l in leases if not l["claim"]]
+            if not pending:
+                break
+            for l in pending:
+                try:
+                    raw = self._kctl(["-n", ns, "get", "modellease", l["name"]],
+                                     timeout=30)
+                    obj = json.loads(raw) if raw.strip().startswith("{") else {}
+                except ProviderError:
+                    obj = {}
+                status = obj.get("status") or {}
+                cref = status.get("claimRef") or ""
+                if cref:
+                    l["claim"] = cref
+            pending = [l for l in leases if not l["claim"]]
+            if not pending:
+                break
+            if _time.time() >= deadline:
+                names = ", ".join(l["name"] for l in pending)
+                raise ProviderError(
+                    f"local GPU group {job!r} still queued after {int(wait_s)}s "
+                    f"(no claim for {names}) — fleet batch admission waits for "
+                    f"capacity; retry when a card frees")
+            _time.sleep(2)
+        return leases
+
+    def _release_lease_group(self, job: str, gpu_count: int) -> None:
+        for i in range(max(1, int(gpu_count))):
+            try:
+                self._kctl(["-n", self.namespace, "delete", "modellease",
+                            self._lease_name(job, i), "--wait=false"], timeout=30)
+            except ProviderError:
+                pass
+
+    def _release_lease_group_by_job(self, job: str) -> None:
+        try:
+            raw = self._kctl(["-n", self.namespace, "get", "modelleases"],
+                             timeout=30)
+            items = json.loads(raw).get("items", [])
+        except Exception:
+            items = []
+        for it in items:
+            meta = it.get("metadata") or {}
+            labels = meta.get("labels") or {}
+            spec = it.get("spec") or {}
+            if (labels.get("quadra.iq/workload") == job
+                    or spec.get("workload") == job
+                    or meta.get("name", "").startswith(f"{job}-gpu-")):
+                try:
+                    self._kctl(["-n", self.namespace, "delete", "modellease",
+                                meta.get("name", ""), "--wait=false"], timeout=30)
+                except ProviderError:
+                    pass
+
     # -- lifecycle -----------------------------------------------------------
     def launch(self, name: str, image: str, gpu_id: str, *, gpu_count: int = 1,
                cloud: str = "COMMUNITY", env: dict[str, str] | None = None,
@@ -354,39 +498,29 @@ class LocalProvider:
             f"            - name: {k}\n              value: {json.dumps(str(v))}"
             for k, v in (env or {}).items())
         want_gpu = "gpu" in gpu_id
-        # DRA, not nvidia.com/gpu limits (the deviceclass gpu.nvidia.com is
-        # what daddy advertises; the fleet's live pods use the same claims
-        # shape). Inline template claim: deleted with the Job, so the
-        # device returns to the pool automatically — no admin cleanup.
-        gpu_block = ("resources:\n            claims:\n"
-                     "              - name: gpu") if want_gpu else ""
-        gpu_class = os.environ.get("LOCAL_GPU_CLASS", "gpu.nvidia.com")
-        rct_name = ""
+        # Phase A: GPU allocation goes through the fleet's ModelLease plane
+        # (single allocator). One lease per GPU inside a `spec.workload` group;
+        # the fleet controller owns the ResourceClaims. The Job references the
+        # published claim names directly — no direct ResourceClaimTemplate.
+        leases: list[dict] = []
+        claim_entries: list[tuple[str, str]] = []
         if want_gpu:
-            # Kubernetes DRA v1 PodResourceClaim references a
-            # ResourceClaimTemplate by name (inline templates are
-            # rejected with HTTP 422). The generated ResourceClaim is
-            # owned by the pod and deleted with it; the template is
-            # cleaned up in terminate().
-            rct_name = f"gpu-{hashlib.sha256(name.encode()).hexdigest()[:16]}"
-            rct = {
-                "apiVersion": "resource.k8s.io/v1",
-                "kind": "ResourceClaimTemplate",
-                "metadata": {"name": rct_name, "namespace": self.namespace},
-                "spec": {"spec": {"devices": {"requests": [{
-                    "name": "gpu",
-                    "exactly": {
-                        "deviceClassName": gpu_class,
-                        "allocationMode": "ExactCount",
-                        "count": max(1, int(gpu_count)),
-                    },
-                }]}}},
-            }
-            self._apply_claim_template(rct)
-        resource_claims = (f"""      resourceClaims:
-        - name: gpu
-          resourceClaimTemplateName: {rct_name}
-""" if want_gpu else "")
+            leases = self._ensure_lease_group(name, int(gpu_count),
+                                              int(deadline_seconds))
+            for i, l in enumerate(leases):
+                cname = f"gpu{i}" if len(leases) > 1 else "gpu"
+                claim_entries.append((cname, l["claim"]))
+        if claim_entries:
+            gpu_block = ("resources:\n            claims:\n" +
+                         "".join(f"              - name: {c}\n"
+                                 for c, _ in claim_entries)).rstrip("\n")
+            resource_claims = ("      resourceClaims:\n" +
+                               "".join(f"        - name: {c}\n"
+                                       f"          resourceClaimName: {r}\n"
+                                       for c, r in claim_entries))
+        else:
+            gpu_block = ""
+            resource_claims = ""
         command_block = (f"command: {json.dumps(['sh', '-c', args])}"
                          if args else "")
         node = self._node_for_job(gpu_id) if want_gpu else self._node_for_job(gpu_id)
@@ -405,7 +539,10 @@ class LocalProvider:
             resource_claims=resource_claims)
         self._kctl(["apply", "-f", "-"], stdin=pod_spec.encode())
         return Instance(provider="local", id=f"{self.host}/{name}",
-                        status="provisioning", name=name, gpu_type=gpu_id)
+                        status="provisioning", name=name, gpu_type=gpu_id,
+                        raw={"leases": [l["name"] for l in leases],
+                             "claims": [l["claim"] for l in leases],
+                             "gpu_count": max(1, int(gpu_count)) if want_gpu else 0})
 
     def poll(self, instance_id: str) -> Instance:
         host, _, name = instance_id.partition("/")
@@ -439,8 +576,7 @@ class LocalProvider:
                         "--wait=false"], timeout=60)
         except ProviderError:
             pass                          # already gone = success
-        self._delete_claim_template(
-            f"gpu-{hashlib.sha256(name.encode()).hexdigest()[:16]}")
+        self._release_lease_group_by_job(name)
         return True
 
     # -- discovery -------------------------------------------------------------

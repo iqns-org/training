@@ -17,7 +17,15 @@ def prov(monkeypatch):
     def fake_kctl(remote_args, stdin=None, timeout=120):
         calls.append((remote_args, stdin))
         if remote_args[:2] == ["apply", "-f"]:
+            text = (stdin or b"").decode()
+            doc = yaml.safe_load(text)
+            if doc.get("kind") == "ModelLease":
+                return f"modellease.quadra.iq/{doc['metadata']['name']} created\n"
             return "job.batch/trainer-x created\n"
+        if "modellease" in remote_args and "get" in remote_args:
+            name = remote_args[-1]
+            return json.dumps({"metadata": {"name": name},
+                               "status": {"claimRef": f"{name}-claim"}})
         if "job" in remote_args and "trainer-x" in remote_args:
             return json.dumps({"status": {}})
         if "pods" in remote_args:
@@ -154,41 +162,43 @@ def test_host_lane_direct_fs(tmp_path, monkeypatch):
 
 
 def test_gpu_offer_claims_dra_not_nvidia_limits(prov, monkeypatch):
-    """DRA law (pi00-decommission sweep, 2026-12-18): daddy's 3090s are
-    advertised by the nvidia DRA driver — `nvidia.com/gpu` LIMITS DO NOT
-    EXIST in this cluster; a Job requesting them sits Pending forever.
-    The manifest must carry pod-level resourceClaims (inline template,
-    dies with the Job -> device auto-returns to the pool) + the
-    container's resources.claims reference, class gpu.nvidia.com."""
+    """Phase A single allocator: the trainer no longer mints its own
+    ResourceClaimTemplate — it requests a grouped ModelLease set from the
+    fleet control plane and the Job consumes the published claim names
+    (resourceClaimName). No nvidia.com/gpu limits; toleration retained."""
     p, calls = prov
     monkeypatch.setenv("LOCAL_GPU_OFFER", "1")
     monkeypatch.delenv("LOCAL_NODE", raising=False)
     monkeypatch.delenv("LOCAL_GPU_CLASS", raising=False)
+    monkeypatch.setenv("LOCAL_LEASE_WAIT_S", "0.1")
     inst = p.launch("trainer-gpu", "img@sha256:x", "local-gpu-daddy.quadra",
                     gpu_count=2, env={})
     assert inst.status == "provisioning"
-    # First apply is the ResourceClaimTemplate (DRA v1 requires a named
-    # template; inline templates are rejected by the API).
-    rct = json.loads(calls[0][1].decode())
-    assert rct["kind"] == "ResourceClaimTemplate"
-    assert rct["spec"]["spec"]["devices"]["requests"][0]["exactly"] == {
-        "deviceClassName": "gpu.nvidia.com",
-        "allocationMode": "ExactCount", "count": 2}
-    # Second apply is the Job referencing that template.
-    job = yaml.safe_load(calls[1][1].decode())
+    lease_calls = [c for c in calls if c[0][:2] == ["apply", "-f"] and
+                   yaml.safe_load(c[1].decode()).get("kind") == "ModelLease"]
+    leases = [yaml.safe_load(c[1].decode()) for c in lease_calls]
+    assert len(leases) == 2
+    for i, l in enumerate(leases):
+        sp = l["spec"]
+        assert sp["workload"] == "trainer-gpu"
+        assert sp["role"] == f"gpu-{i}"
+        assert sp["carrier"] == "trainer"
+        assert sp["priority"]["tier"] == "train"
+        assert sp["shape"] == {"kind": "exclusive", "count": 1}
+        assert l["metadata"]["annotations"]["quadra.iq/controller"] == "iq-fleet"
+    job = yaml.safe_load(calls[-1][1].decode())
     assert job["kind"] == "Job"
     psp = job["spec"]["template"]["spec"]
-    assert psp["resourceClaims"] == [{
-        "name": "gpu", "resourceClaimTemplateName": rct["metadata"]["name"]}]
+    assert psp["resourceClaims"] == [
+        {"name": "gpu0", "resourceClaimName": "trainer-gpu-gpu-0-claim"},
+        {"name": "gpu1", "resourceClaimName": "trainer-gpu-gpu-1-claim"}]
     assert psp["nodeSelector"]["kubernetes.io/hostname"] == "daddy.quadra"
     assert {"key": "nvidia.com/gpu", "operator": "Exists",
             "effect": "NoSchedule"} in psp["tolerations"]
-    assert psp["containers"][0]["resources"]["claims"] == [{"name": "gpu"}]
-    # No legacy nvidia.com/gpu *limit* (the dead shape); the only mention
-    # is the tolerated GPU node taint.
+    assert psp["containers"][0]["resources"]["claims"] == [
+        {"name": "gpu0"}, {"name": "gpu1"}]
     assert "resources" in psp["containers"][0]
     assert "limits" not in psp["containers"][0]["resources"]
-    assert psp["containers"][0]["resources"].get("claims") == [{"name": "gpu"}]
 
 
 def test_pvc_lane_mounts_trainer_data_pvc(prov, monkeypatch):
