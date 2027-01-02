@@ -26,7 +26,6 @@ node) by default; LOCAL_NODE overrides.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -276,6 +275,20 @@ class LocalProvider:
             pass
         return int(num * mult / (1024**3)) if unit else int(num)
 
+    @staticmethod
+    def _mem_mb(v) -> int:
+        """Parse a Kubernetes memory quantity into MiB."""
+        m = re.match(r"\s*(\d+(?:\.\d+)?)\s*(Ki|Mi|Gi|Ti|K|M|G|T)?", str(v or ""))
+        if not m:
+            return 0
+        num = float(m.group(1))
+        unit = m.group(2) or ""
+        mult = {"": 1.0 / (1024 * 1024), "Ki": 1 / 1024, "Mi": 1,
+                "Gi": 1024, "Ti": 1024 * 1024, "K": 1000 / 1024 / 1024,
+                "M": 1000 * 1000 / 1024 / 1024, "G": 1000**3 / 1024 / 1024,
+                "T": 1000**4 / 1024 / 1024}.get(unit, 1)
+        return int(num * mult)
+
     def _discover_gpus(self) -> list[dict]:
         """Discover GPUs from Kubernetes DRA ResourceSlices, minus devices
         already allocated in ResourceClaims. Returns per-node dicts:
@@ -307,8 +320,10 @@ class LocalProvider:
                 continue
             rec = nodes.setdefault(node, {"node": node, "devices": set(),
                                           "vram_gb": 0, "product": gpu_class})
+            rec.setdefault("devices_detail", [])
             for dev in spec.get("devices") or []:
                 rec["devices"].add(dev.get("name", ""))
+                rec["devices_detail"].append(dev)
                 attrs = dev.get("attributes") or {}
                 prod = (attrs.get("productName") or {}).get("string", "")
                 if prod:
@@ -316,19 +331,50 @@ class LocalProvider:
                 mem = ((dev.get("capacity") or {}).get("memory") or {})
                 rec["vram_gb"] = max(rec["vram_gb"],
                                      self._gi(mem.get("value", "0")))
-        allocated: dict[str, set[str]] = {}
+        # Track consumed memory per (pool, device). Claims without a memory
+        # capacity (whole-card exclusive) consume the whole device; sliced
+        # claims consume only their reservation, so a card with free capacity
+        # still advertises free (co-tenancy aware).
+        consumed: dict[tuple[str, str], int] = {}
         for cl in claims.get("items", []):
             results = (((cl.get("status") or {}).get("allocation") or {})
                        .get("devices") or {}).get("results") or []
             for r in results:
-                allocated.setdefault(r.get("pool", ""), set()).add(
-                    r.get("device", ""))
+                pool = r.get("pool", "")
+                dev = r.get("device", "")
+                cap = (((r.get("consumedCapacity") or {}).get("memory")
+                        if isinstance(r.get("consumedCapacity"), dict) else None))
+                if cap is None:
+                    # whole-card / unknown reservation
+                    consumed[(pool, dev)] = 10**12
+                else:
+                    consumed[(pool, dev)] = (consumed.get((pool, dev), 0)
+                                             + self._mem_mb(cap))
+
+        def dev_mb(dev: dict) -> int:
+            mem = ((dev.get("capacity") or {}).get("memory") or {})
+            return self._mem_mb(mem.get("value", "0")) or 24 * 1024
+
         out = []
         for node, rec in nodes.items():
-            free = len(rec["devices"] - allocated.get(node, set()))
+            devs = rec.get("devices_detail") or []
+            total = len(rec["devices"])
+            free = 0
+            max_vram_gb = rec["vram_gb"] or 24
+            for dev in devs:
+                dname = dev.get("name", "")
+                cap_mb = dev_mb(dev)
+                max_vram_gb = max(max_vram_gb, cap_mb // 1024)
+                if consumed.get((node, dname), 0) < cap_mb:
+                    free += 1
+            if not devs:
+                # fallback when details were not captured
+                free = total - len([
+                    d for (p, d), c in consumed.items() if p == node and c >= 10**9
+                ])
             out.append({"node": node, "free": free,
-                        "total": len(rec["devices"]),
-                        "vram_gb": rec["vram_gb"] or 24,
+                        "total": total,
+                        "vram_gb": max_vram_gb,
                         "product": rec["product"], "class": gpu_class})
         return sorted(out, key=lambda r: (-r["free"], r["node"]))
 
@@ -342,36 +388,6 @@ class LocalProvider:
             return gpu_id[len("local-gpu-"):]
         gpus = self._discover_gpus()
         return gpus[0]["node"] if gpus else self.node
-
-    def _apply_claim_template(self, rct: dict) -> None:
-        if self.in_cluster:
-            body = json.dumps(rct).encode()
-            try:
-                self._api(
-                    "POST", f"/apis/resource.k8s.io/v1/namespaces/"
-                    f"{self.namespace}/resourceclaimtemplates", body=body)
-            except ProviderError as e:
-                # idempotent retry on the same job name: reuse existing
-                if "HTTP 409" not in str(e):
-                    raise
-        else:
-            self._kctl(["apply", "-f", "-"],
-                       stdin=json.dumps(rct).encode())
-
-    def _delete_claim_template(self, name: str) -> None:
-        if not name:
-            return
-        try:
-            if self.in_cluster:
-                self._api(
-                    "DELETE", f"/apis/resource.k8s.io/v1/namespaces/"
-                    f"{self.namespace}/resourceclaimtemplates/{name}")
-            else:
-                self._kctl(["-n", self.namespace, "delete",
-                            "resourceclaimtemplate", name, "--wait=false"],
-                           timeout=60)
-        except ProviderError:
-            pass                          # already gone = success
 
     def _get_modellease(self, ns: str, name: str) -> dict | None:
         try:
@@ -454,10 +470,13 @@ class LocalProvider:
                 break
             if _time.time() >= deadline:
                 names = ", ".join(l["name"] for l in pending)
+                # Clean up the queued leases we created: a failed submit must
+                # not leave ghost lease requests in the fleet queue.
+                self._release_lease_group(job, n)
                 raise ProviderError(
                     f"local GPU group {job!r} still queued after {int(wait_s)}s "
                     f"(no claim for {names}) — fleet batch admission waits for "
-                    f"capacity; retry when a card frees")
+                    f"capacity; queued leases cleaned up, retry when a card frees")
             _time.sleep(2)
         return leases
 
@@ -466,15 +485,20 @@ class LocalProvider:
             try:
                 self._kctl(["-n", self.namespace, "delete", "modellease",
                             self._lease_name(job, i), "--wait=false"], timeout=30)
-            except ProviderError:
-                pass
+            except ProviderError as e:
+                import sys
+                print(f"local: warning: lease release {job}-gpu-{i} failed: {e}",
+                      file=sys.stderr)
 
     def _release_lease_group_by_job(self, job: str) -> None:
         try:
             raw = self._kctl(["-n", self.namespace, "get", "modelleases"],
                              timeout=30)
             items = json.loads(raw).get("items", [])
-        except Exception:
+        except Exception as e:
+            import sys
+            print(f"local: warning: could not list modelleases for {job}: {e}",
+                  file=sys.stderr)
             items = []
         for it in items:
             meta = it.get("metadata") or {}

@@ -212,3 +212,56 @@ def test_pvc_lane_mounts_trainer_data_pvc(prov, monkeypatch):
     assert "claimName: mcp-model-trainer-data" in text
     assert "hostPath:" not in text
     assert "mountPath: /data" in text
+
+
+def test_queued_lease_group_is_cleaned_up_on_timeout(monkeypatch):
+    """A submit that finds only a queued group (no claimRef) must not leave
+    ghost ModelLease requests behind."""
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    calls = []
+
+    def fake_kctl(remote_args, stdin=None, timeout=120):
+        calls.append((remote_args, stdin))
+        if remote_args[:2] == ["apply", "-f"]:
+            doc = yaml.safe_load((stdin or b"").decode())
+            return f"modellease.quadra.iq/{doc['metadata']['name']} created\n"
+        if "modellease" in remote_args and "get" in remote_args:
+            return json.dumps({"metadata": {}, "status": {}})  # still queued
+        return ""
+
+    monkeypatch.setattr(p, "_kctl", fake_kctl)
+    monkeypatch.setenv("LOCAL_LEASE_WAIT_S", "0")
+    with pytest.raises(ProviderError, match="still queued"):
+        p.launch("trainer-q", "img@sha256:x", "local-gpu-daddy.quadra",
+                 gpu_count=2, env={})
+    deletes = [c[0] for c in calls if c[0][:2] == ["-n", "quadra"] and "delete" in c[0]]
+    names = sorted(c[-2] for c in deletes)
+    assert names == ["trainer-q-gpu-0", "trainer-q-gpu-1"]
+
+
+def test_discover_gpus_counts_consumed_slice_memory(monkeypatch):
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    monkeypatch.setenv("LOCAL_GPU_CLASS", "gpu.nvidia.com")
+    slices = {"items": [{"spec": {
+        "driver": "gpu.nvidia.com", "nodeName": "daddy.quadra",
+        "devices": [{"name": "gpu-0", "attributes": {
+            "productName": {"string": "NVIDIA GeForce RTX 3090"}},
+            "capacity": {"memory": {"value": "24Gi"}}}]}}]}
+    claims = {"items": [
+        {"status": {"allocation": {"devices": {"results": [
+            {"pool": "daddy.quadra", "device": "gpu-0",
+             "consumedCapacity": {"memory": "6Gi"}}]}}}},
+        {"status": {"allocation": {"devices": {"results": [
+            {"pool": "daddy.quadra", "device": "gpu-0",
+             "consumedCapacity": {"memory": "18Gi"}}]}}}},
+        {"status": {"allocation": {"devices": {"results": [
+            {"pool": "daddy.quadra", "device": "gpu-0",
+             "consumedCapacity": {"memory": "1Gi"}}]}}}},
+    ]}
+    monkeypatch.setattr(LocalProvider, "in_cluster",
+                        property(lambda self: True))
+    p._json = lambda method, path: (slices if "resourceslices" in path
+                                    else claims)
+    gpus = p._discover_gpus()
+    # 6 + 18 + 1 GiB > 24 GiB consumed -> no free capacity on the card.
+    assert gpus[0]["free"] == 0
