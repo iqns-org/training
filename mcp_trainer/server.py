@@ -29,7 +29,9 @@ from orchestrator.ledger import Ledger
 from orchestrator.providers import available_providers, get_provider
 
 from . import __version__
+from .approval import ApprovalEvidence, require_approval
 from .auth import BearerGate, current_caller
+from .jobs import run_registered
 
 mcp = FastMCP(
     "trainer",
@@ -49,43 +51,25 @@ def _led() -> Ledger:
 
 
 # ------------------------------------------------------ server-side approval
-class SpendApproval(BaseModel):
-    """MCP elicitation form for a paid launch (server-side money gate)."""
-    approve: bool = Field(
-        description="Explicit approval to spend GPU money and launch this run")
-
-
-async def _require_spend_approval(ctx: Context, *, tool: str,
-                                  summary: dict) -> str | None:
-    """Enforce explicit human approval for every non-dry paid launch at the
-    server, independent of any agent workflow prose. Returns an error string
-    when not approved, None when accepted with approve=true."""
-    caller = current_caller()
-    principal = caller.id if caller is not None else "unknown"
-    body = json.dumps(summary, default=str, separators=(",", ":"))
-    message = (
-        f"Approve paid {tool}? principal={principal}. "
-        f"Request: {body}. No GPU is launched unless approve=true.")
+def _approval_evidence(kind: str, *, provider: str, max_runtime: int,
+                       max_cost: float | None, pair: bool = False,
+                       pair_mode: str = "concurrent") -> ApprovalEvidence:
+    """Collect honest cost evidence for the human approval form (best-effort:
+    evidence failure never hides the gate)."""
+    preflight = None
+    budget = None
     try:
-        result = await ctx.elicit(message, response_type=SpendApproval)
-    except Exception as e:                                # noqa: BLE001
-        return (f"spend approval unavailable ({type(e).__name__}: "
-                f"{str(e)[:160]}); nothing was launched")
-    action = getattr(result, "action", "")
-    if action != "accept":
-        return f"spend approval {action or 'unavailable'}; nothing was launched"
-    data = getattr(result, "data", None)
-    if isinstance(data, dict):
-        approved = data.get("approve")
-    else:
-        approved = getattr(data, "approve", None)
-    if approved is not True:
-        return "spend approval not granted (approve is not true); nothing was launched"
-    print("qtrain-audit " + json.dumps({
-        "event": "trainer.spend_approved", "principal": principal,
-        "tool": tool, "summary": summary,
-    }, default=str, separators=(",", ":")), flush=True)
-    return None
+        preflight = dispatch.preflight(
+            kind, provider=provider, max_runtime=max_runtime,
+            pair=pair, pair_mode=pair_mode)
+    except Exception:                                   # noqa: BLE001
+        preflight = None
+    try:
+        budget = budget_report(provider)
+    except Exception:                                   # noqa: BLE001
+        budget = None
+    return ApprovalEvidence(preflight=preflight, budget=budget,
+                            extra={"requested_max_cost": max_cost})
 
 
 # ------------------------------------------------------------------- lore
@@ -681,51 +665,36 @@ async def submit_training(domain: str, recipe: str, mini: bool = True,
         if not pair_path.is_file():
             return {"error": f"pair recipe not found: {pair}"}
     if not dry:
-        denied = await _require_spend_approval(ctx, tool="submit_training", summary={
-            "domain": domain, "recipe": recipe, "pair": pair,
-            "pair_mode": pair_mode, "provider": provider, "tier": tier,
-            "gpus": gpus or [], "mini": mini, "max_runtime": max_runtime,
-            "max_cost": max_cost, "force_guards": force_guards or [],
-            "retrain": retrain,
-        })
+        denied = await require_approval(
+            ctx, tool="submit_training", kind="spend",
+            summary={
+                "domain": domain, "recipe": recipe, "pair": pair,
+                "pair_mode": pair_mode, "provider": provider, "tier": tier,
+                "gpus": gpus or [], "mini": mini, "max_runtime": max_runtime,
+                "max_cost": max_cost, "force_guards": force_guards or [],
+                "retrain": retrain,
+            },
+            evidence=_approval_evidence(
+                "train", provider=provider, max_runtime=max_runtime,
+                max_cost=max_cost, pair=bool(pair), pair_mode=pair_mode))
         if denied:
             return {"error": denied, "state": "approval_required"}
-    holder: dict = {}
-    gate = threading.Event()
-
-    def _on_run_id(rid: str) -> None:
-        holder["run_id"] = rid
-        gate.set()
-
-    def _bg() -> None:
-        try:
-            holder["result"] = dispatch.submit(
-                domain, recipe_path, mini=mini, overrides=overrides or {},
-                subset=subset,
-                gpus=gpus, tier=tier, max_runtime=max_runtime,
-                max_cost=max_cost, dry=dry, provider=provider,
-                pair=pair_path, force_guards=force_guards,
-                pair_mode=pair_mode,
-                retrain=retrain,
-                on_run_id=_on_run_id)
-        except Exception as e:                          # noqa: BLE001
-            holder["error"] = f"{type(e).__name__}: {e}"
-        finally:
-            gate.set()
-
-    threading.Thread(target=_bg, daemon=True,
-                     name="submit-training").start()
-    deadline = time.time() + 240
-    while time.time() < deadline:
-        if "run_id" in holder:
-            return {"run_id": holder["run_id"], "state": "submitted",
-                    "note": "full cycle continues in background; poll "
-                            "job_status()"}
-        if "error" in holder or "result" in holder:      # failed pre-ledger
-            return {"error": holder.get("error"),
-                    "result": holder.get("result")}
-        await asyncio.sleep(0.25)
-    return {"error": "staging did not register a run within 240s"}
+    cancel = threading.Event()
+    out = await run_registered(
+        lambda on_run_id: dispatch.submit(
+            domain, recipe_path, mini=mini, overrides=overrides or {},
+            subset=subset, gpus=gpus, tier=tier, max_runtime=max_runtime,
+            max_cost=max_cost, dry=dry, provider=provider, pair=pair_path,
+            force_guards=force_guards, pair_mode=pair_mode, retrain=retrain,
+            on_run_id=on_run_id, cancel_event=cancel),
+        timeout_s=240, cancel_event=cancel, thread_name="submit-training")
+    if "run_id" in out:
+        return {"run_id": out["run_id"], "state": "submitted",
+                "note": "full cycle continues in background; poll "
+                        "job_status()"}
+    if out.get("done"):
+        return {"error": out.get("error"), "result": out.get("result")}
+    return out
 
 
 @mcp.tool(title="Recipe Report", annotations={"readOnlyHint": True})
@@ -863,42 +832,32 @@ async def submit_stage(kind: str, from_run: str, base_model: str | None = None,
                        ctx: Context = None) -> dict:
     """Submit a non-blocking stage (merge/onnx/int8/awq) on a finished run; poll job_status(run_id)."""
     if not dry:
-        denied = await _require_spend_approval(ctx, tool="submit_stage", summary={
-            "kind": kind, "from_run": from_run, "base_model": base_model,
-            "provider": provider, "max_runtime": max_runtime,
-            "max_cost": max_cost, "fresh_holdout": fresh_holdout,
-            "score_base": score_base, "leg": leg,
-        })
+        denied = await require_approval(
+            ctx, tool="submit_stage", kind="spend",
+            summary={
+                "stage": kind, "from_run": from_run, "base_model": base_model,
+                "provider": provider, "max_runtime": max_runtime,
+                "max_cost": max_cost, "fresh_holdout": fresh_holdout,
+                "score_base": score_base, "leg": leg,
+            },
+            evidence=_approval_evidence(
+                kind, provider=provider, max_runtime=max_runtime,
+                max_cost=max_cost))
         if denied:
             return {"error": denied, "state": "approval_required"}
-    holder: dict = {}
-    gate = threading.Event()
-
-    def _on_run_id(rid: str) -> None:
-        holder["run_id"] = rid
-        gate.set()
-
-    def _bg() -> None:
-        try:
-            holder["result"] = dispatch.submit_stage(
-                kind, from_run, base_model=base_model, provider=provider,
-                max_runtime=max_runtime, max_cost=max_cost, dry=dry,
-                fresh_holdout=fresh_holdout, score_base=score_base,
-                leg=leg, on_run_id=_on_run_id)
-        except Exception as e:                          # noqa: BLE001
-            holder["error"] = f"{type(e).__name__}: {e}"
-        finally:
-            gate.set()
-
-    threading.Thread(target=_bg, daemon=True, name="submit-stage").start()
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        if "run_id" in holder:
-            return {"run_id": holder["run_id"], "state": "submitted"}
-        if "error" in holder or "result" in holder:
-            return {"error": holder.get("error"), "result": holder.get("result")}
-        await asyncio.sleep(0.25)
-    return {"error": "stage did not register within 60s"}
+    cancel = threading.Event()
+    out = await run_registered(
+        lambda on_run_id: dispatch.submit_stage(
+            kind, from_run, base_model=base_model, provider=provider,
+            max_runtime=max_runtime, max_cost=max_cost, dry=dry,
+            fresh_holdout=fresh_holdout, score_base=score_base, leg=leg,
+            on_run_id=on_run_id, cancel_event=cancel),
+        timeout_s=60, cancel_event=cancel, thread_name="submit-stage")
+    if "run_id" in out:
+        return {"run_id": out["run_id"], "state": "submitted"}
+    if out.get("done"):
+        return {"error": out.get("error"), "result": out.get("result")}
+    return out
 
 
 @mcp.tool(title="Convert Model", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
@@ -913,41 +872,30 @@ async def convert_model(from_run: str, format: str = "gguf",
                 "error": f"convert format {format!r} not wired yet "
                          "(have: gguf; awq/onnx/int8 go via submit_stage)"}
     if not dry:
-        denied = await _require_spend_approval(ctx, tool="convert_model", summary={
-            "from_run": from_run, "format": format, "provider": provider,
-            "max_runtime": max_runtime, "max_cost": max_cost, "leg": leg,
-        })
+        denied = await require_approval(
+            ctx, tool="convert_model", kind="spend",
+            summary={
+                "from_run": from_run, "format": format, "provider": provider,
+                "max_runtime": max_runtime, "max_cost": max_cost, "leg": leg,
+            },
+            evidence=_approval_evidence(
+                "gguf", provider=provider, max_runtime=max_runtime,
+                max_cost=max_cost))
         if denied:
             return {"error": denied, "state": "approval_required"}
-    holder: dict = {}
-    gate = threading.Event()
-
-    def _on_run_id(rid: str) -> None:
-        holder["run_id"] = rid
-        gate.set()
-
-    def _bg() -> None:
-        try:
-            holder["result"] = dispatch.submit_stage(
-                "gguf", from_run, provider=provider,
-                max_runtime=max_runtime, max_cost=max_cost, dry=dry,
-                leg=leg, on_run_id=_on_run_id)
-        except Exception as e:                          # noqa: BLE001
-            holder["error"] = f"{type(e).__name__}: {e}"
-        finally:
-            gate.set()
-
-    threading.Thread(target=_bg, daemon=True, name="convert-model").start()
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        if "run_id" in holder:
-            return {"run_id": holder["run_id"], "state": "submitted",
-                    "format": "gguf", "from_run": from_run}
-        if "error" in holder or "result" in holder:
-            return {"error": holder.get("error"),
-                    "result": holder.get("result")}
-        await asyncio.sleep(0.25)
-    return {"error": "conversion did not register within 60s"}
+    cancel = threading.Event()
+    out = await run_registered(
+        lambda on_run_id: dispatch.submit_stage(
+            "gguf", from_run, provider=provider, max_runtime=max_runtime,
+            max_cost=max_cost, dry=dry, leg=leg, on_run_id=on_run_id,
+            cancel_event=cancel),
+        timeout_s=60, cancel_event=cancel, thread_name="convert-model")
+    if "run_id" in out:
+        return {"run_id": out["run_id"], "state": "submitted",
+                "format": "gguf", "from_run": from_run}
+    if out.get("done"):
+        return {"error": out.get("error"), "result": out.get("result")}
+    return out
 
 
 def row_provider(run_id: str) -> str:
@@ -978,11 +926,46 @@ def list_runs(limit: int = 20) -> dict:
             return {"source": "lane_index", "runs": list(reversed(rows))}
     except Exception:                              # noqa: BLE001
         pass
-    rows = _led().list()[-limit:]
-    return {"source": "ledger", "runs": [{"run_id": r["run_id"], "state": r["state"],
-                      "provider": r["provider"], "instance_id": r["instance_id"],
-                      "artifact_uri": r["artifact_uri"], "error": r["error"]}
-                     for r in rows]}
+    rows = _led().list()[-max(1, limit):]
+    return {"source": "ledger", "runs": [_ledger_run_row(r) for r in rows]}
+
+
+def _ledger_run_row(r: dict) -> dict:
+    """Normalize one ledger row to the same rich shape the lane index emits
+    (compare/history/lineage/spend need metadata, not just identity)."""
+    try:
+        spec = json.loads(r.get("spec_json") or "{}")
+    except Exception:                                   # noqa: BLE001
+        spec = {}
+    created = float(r.get("created_at") or 0)
+    updated = float(r.get("updated_at") or 0)
+    state = str(r.get("state") or "")
+    terminal = state in {"done", "failed", "error", "verified", "unchanged",
+                          "cancelled", "canceled"}
+    seconds = max(0, int(round(updated - created))) if terminal and updated > created else None
+    price = r.get("price_hr")
+    cost = None
+    if terminal and seconds is not None and price:
+        cost = round(float(price) * seconds / 3600.0, 4)
+    elif r.get("est_cost") is not None and state in {"done", "verified"}:
+        cost = round(float(r.get("est_cost") or 0), 4)
+    row = {
+        "run_id": r["run_id"], "status": state, "state": state,
+        "kind": r.get("kind"), "provider": r.get("provider"),
+        "instance_id": r.get("instance_id"),
+        "artifact_uri": r.get("artifact_uri"), "error": r.get("error"),
+        "ts": created, "started_at": created,
+        "finished_at": updated if terminal else None,
+        "seconds": seconds, "cost": cost,
+        "est_cost": r.get("est_cost"), "price_hr": price,
+    }
+    for key, target in (("domain", "domain"), ("recipe", "recipe"),
+                        ("base_model", "base_model"), ("from_run", "from_run"),
+                        ("gpu", "gpu"), ("image", "image_tag"),
+                        ("exit_code", "exit_code")):
+        if spec.get(key) not in (None, ""):
+            row[target] = spec[key]
+    return row
 
 
 @mcp.tool(title="List Pods", annotations={"readOnlyHint": True})
@@ -994,8 +977,14 @@ def list_pods(provider: str = "local") -> dict:
 
 
 @mcp.tool(title="Terminate Pod", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
-def terminate_pod(instance_id: str, provider: str = "local") -> dict:
+async def terminate_pod(instance_id: str, provider: str = "local",
+                        ctx: Context = None) -> dict:
     """Force-terminate one provider instance for budget emergencies or orphan cleanup."""
+    denied = await require_approval(
+        ctx, tool="terminate_pod", kind="destructive",
+        summary={"instance_id": instance_id, "provider": provider})
+    if denied:
+        return {"error": denied, "state": "approval_required"}
     return {"id": instance_id,
             "terminated": get_provider(provider).terminate(instance_id)}
 
@@ -1123,14 +1112,28 @@ def progress_resource(run_id: str) -> str:
 
 
 @mcp.tool(title="Reap Pods", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
-def reap_pods(provider: str = "local", dry: bool = True) -> dict:
+async def reap_pods(provider: str = "local", dry: bool = True,
+                    ctx: Context = None) -> dict:
     """Terminate stray GPUs with no active task (dry-run by default; pass dry=False to reap)."""
+    if not dry:
+        denied = await require_approval(
+            ctx, tool="reap_pods", kind="destructive",
+            summary={"provider": provider, "dry": False})
+        if denied:
+            return {"error": denied, "state": "approval_required"}
     return dispatch.reap(provider, dry=dry)
 
 
 @mcp.tool(title="Janitor Pass", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
-def janitor_pass(provider: str = "local", dry: bool = True) -> dict:
+async def janitor_pass(provider: str = "local", dry: bool = True,
+                       ctx: Context = None) -> dict:
     """Run one idempotent sweep to reap stray pods, relaunch stale runs, and heal open rows."""
+    if not dry:
+        denied = await require_approval(
+            ctx, tool="janitor_pass", kind="destructive",
+            summary={"provider": provider, "dry": False})
+        if denied:
+            return {"error": denied, "state": "approval_required"}
     return dispatch.janitor_once(provider, dry=dry)
 
 
@@ -1174,9 +1177,16 @@ def budget_report(provider: str = "local") -> dict:
 
 
 @mcp.tool(title="Lane Hygiene", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False})
-def lane_hygiene(bad_shas: list[str] | None = None,
-                 apply: bool = False) -> dict:
+async def lane_hygiene(bad_shas: list[str] | None = None,
+                       apply: bool = False,
+                       ctx: Context = None) -> dict:
     """Delete proven-junk lane objects (plan-only by default; pass apply=True to delete)."""
+    if apply:
+        denied = await require_approval(
+            ctx, tool="lane_hygiene", kind="destructive",
+            summary={"bad_shas": list(bad_shas or []), "apply": True})
+        if denied:
+            return {"error": denied, "state": "approval_required"}
     from orchestrator import hygiene
     return hygiene.sweep(bad_shas=set(bad_shas or ()), apply=apply)
 

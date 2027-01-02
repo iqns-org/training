@@ -60,6 +60,41 @@ _WRITE_ROLES = {
 _READ_ROLES = {
     "viewer", "reader", "trainer:read", "trainer-read", "read-only",
 }
+# IdP deployments spell group claims differently (`admin`, `grp:admin`,
+# `role:operator`). Normalize aliases before the set test; env additions let
+# a deployment map its own group names without a code change.
+_ROLE_ALIASES = {
+    "grp:admin": "admin", "group:admin": "admin", "role:admin": "admin",
+    "grp:operator": "operator", "group:operator": "operator",
+    "role:operator": "operator", "grp:viewer": "viewer",
+    "group:viewer": "viewer", "role:viewer": "viewer",
+    "grp:reader": "reader", "role:reader": "reader",
+    "trainer:read": "trainer:read", "trainer:write": "trainer:write",
+    "trainer:admin": "trainer:admin",
+}
+
+
+def _env_roles(name: str) -> set[str]:
+    raw = os.environ.get(name, "")
+    return {_canonical_role(r) for r in raw.split(",") if r.strip()}
+
+
+def _canonical_role(raw: object) -> str:
+    r = str(raw or "").strip().lower()
+    return _ROLE_ALIASES.get(r, r)
+
+
+def _write_roles() -> set[str]:
+    return {_canonical_role(r) for r in _WRITE_ROLES} | _env_roles(
+        "MCP_TRAINER_WRITE_ROLES")
+
+
+def _read_roles() -> set[str]:
+    return {_canonical_role(r) for r in _READ_ROLES} | _env_roles(
+        "MCP_TRAINER_READ_ROLES")
+
+
+MAX_BODY_BYTES = int(os.environ.get("MCP_TRAINER_MAX_BODY", str(8 * 1024 * 1024)))
 _JWK_CLIENT = None
 _JWK_LOCK = __import__("threading").Lock()
 
@@ -101,25 +136,21 @@ def _verify_oauth(token):
 
 
 def _claim_roles(claims) -> list[str]:
-    roles = (claims or {}).get("roles", [])
-    if isinstance(roles, str):
-        roles = [roles]
     out: list[str] = []
-    if isinstance(roles, list):
-        out.extend(str(r) for r in roles if r is not None)
-    groups = (claims or {}).get("groups", [])
-    if isinstance(groups, str):
-        groups = [groups]
-    if isinstance(groups, list):
-        out.extend(str(g) for g in groups if g is not None)
+    for key in ("roles", "groups", "scope", "scopes"):
+        raw = (claims or {}).get(key, [])
+        if isinstance(raw, str):
+            raw = raw.split()
+        if isinstance(raw, list):
+            out.extend(_canonical_role(r) for r in raw if r is not None)
     return out
 
 
 def _role_for_claims(claims) -> str:
-    roles = _claim_roles(claims)
-    if any(r in _WRITE_ROLES for r in roles):
+    roles = set(_claim_roles(claims))
+    if roles & _write_roles():
         return "write"
-    if any(r in _READ_ROLES for r in roles):
+    if roles & _read_roles():
         return "read"
     return "catalog"
 
@@ -184,8 +215,19 @@ def audit_tool_call(caller: Caller, tool: str, decision: str,
     }
     if request_id is not None:
         row["request_id"] = request_id
-    print("qtrain-audit " + json.dumps(row, separators=(",", ":")),
-          file=sys.stdout, flush=True)
+    line = "qtrain-audit " + json.dumps(row, separators=(",", ":"))
+    print(line, file=sys.stdout, flush=True)
+    sink = os.environ.get("MCP_TRAINER_AUDIT_LOG", "").strip()
+    if sink:
+        try:
+            with open(sink, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except Exception:                               # noqa: BLE001
+            pass
+
+
+class _BodyTooLarge(Exception):
+    pass
 
 
 class BearerGate:
@@ -228,6 +270,14 @@ class BearerGate:
                     roles=roles,
                 )
         if caller is None:
+            if got:
+                print("qtrain-audit " + json.dumps({
+                    "ts": __import__("time").time(),
+                    "event": "trainer.auth_denied",
+                    "path": path,
+                    "reason": "invalid-token" if got.startswith("Bearer ")
+                              else "malformed-authorization",
+                }, separators=(",", ":")), file=sys.stdout, flush=True)
             if self.token:
                 return await self._reply(send, 401, b'{"error":"unauthorized"}')
             if not self.open:
@@ -244,7 +294,12 @@ class BearerGate:
         try:
             if scope.get("method", "GET").upper() == "POST" and (
                     path == "/mcp" or path.startswith("/mcp/")):
-                body, replay = await self._buffer_body(receive)
+                try:
+                    body, replay = await self._buffer_body(receive)
+                except _BodyTooLarge:
+                    return await self._reply(
+                        send, 413,
+                        b'{"error":"request body too large"}')
                 items = _body_items(body)
                 if caller.role == "catalog":
                     if not _body_has_method(body, _CATALOG_METHODS):
@@ -274,12 +329,17 @@ class BearerGate:
     @staticmethod
     async def _buffer_body(receive):
         chunks: list[bytes] = []
+        total = 0
         more = True
         while more:
             msg = await receive()
             if msg.get("type") != "http.request":
                 break
-            chunks.append(msg.get("body", b"") or b"")
+            chunk = msg.get("body", b"") or b""
+            total += len(chunk)
+            if total > MAX_BODY_BYTES:
+                raise _BodyTooLarge()
+            chunks.append(chunk)
             more = bool(msg.get("more_body", False))
         body = b"".join(chunks)
         replayed = False

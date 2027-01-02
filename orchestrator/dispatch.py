@@ -1619,7 +1619,8 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
            pair_mode: str = "concurrent",
            force_guards: "list[str] | None" = None,
            retrain: bool = False,
-           on_run_id: "callable | None" = None) -> dict:
+           on_run_id: "callable | None" = None,
+           cancel_event: "object | None" = None) -> dict:
     """Full cycle; returns ledger-shaped result dict. NEVER leaves a pod
     behind: every terminal path terminates. on_run_id (if given) fires the
     instant the ledger registers the run — lets async callers (mcp-trainer)
@@ -1645,6 +1646,8 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
     provider — re-submitting an unchanged corpus costs $0. retrain=True
     is the deliberate re-roll.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return {"status": "error", "error": "cancelled before launch"}
     led = Ledger(ROOT / "state" / "ledger.db")  # ROOT-scoped: tests redirect
     cdir = corpora_dir()
     rp = Path(recipe)
@@ -1678,6 +1681,10 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
         spec["pair_recipe_sha"] = _sha(pp)[:12]
         spec["pair_mode"] = pair_mode
     run_id = led.create("train", spec, provider=provider)
+    if cancel_event is not None and cancel_event.is_set():
+        led.update(run_id, state="failed", error="cancelled before launch")
+        return {"run_id": run_id, "status": "error",
+                "error": "cancelled before launch"}
     if on_run_id:
         on_run_id(run_id)
     result = {"run_id": run_id}
@@ -1975,6 +1982,11 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
             why = budget.balance_gate(bal, est)
         if why:
             raise ProviderError(why)
+        if cancel_event is not None and cancel_event.is_set():
+            led.update(run_id, state="failed",
+                       error="cancelled before launch")
+            return {"run_id": run_id, "status": "error",
+                    "error": "cancelled before launch"}
         result["estimate"] = round(est, 2)
         token = hashlib.sha256(run_id.encode()).hexdigest()[:24]
         lk = ({"volume_id": vol["bucket"], "volume_path": vol["mount"],
@@ -2490,7 +2502,8 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                  score_base: bool = False,
                  leg: str = "",
                  retrain: bool = False,
-                 on_run_id: "callable | None" = None) -> dict:
+                 on_run_id: "callable | None" = None,
+                 cancel_event: "object | None" = None) -> dict:
     """Post-process a finished run's artifacts (merge|onnx|int8).
 
     Routing policy (2026-11-23, user call): cloud boxes are stronger in
@@ -2507,6 +2520,8 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
     on a flat-layout run, REFUSES before any pod (a silently-ignored
     arg is the unknown-keys disease in CLI clothing).
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return {"status": "error", "error": "cancelled before launch"}
     if kind not in STAGE_SPECS:
         return {"status": "error",
                 "error": f"unknown stage {kind!r} (have: "
@@ -2589,6 +2604,10 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                 led.update(run_id, state="failed", error=err[:400])
                 return {"status": "error", "run_id": run_id, "error": err,
                         "refused": "dup-stage", "dup_of": r["run_id"]}
+    if cancel_event is not None and cancel_event.is_set():
+        led.update(run_id, state="failed", error="cancelled before launch")
+        return {"run_id": run_id, "status": "error",
+                "error": "cancelled before launch"}
     if on_run_id:
         on_run_id(run_id)
     result = {"run_id": run_id, "kind": kind_budget, "from_run": from_run}
@@ -2890,6 +2909,11 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
         if why:
             raise ProviderError(why)
         stage_image = _stage_image(spec)
+        if cancel_event is not None and cancel_event.is_set():
+            led.update(run_id, state="failed",
+                       error="cancelled before launch")
+            return {"run_id": run_id, "status": "error",
+                    "error": "cancelled before launch"}
         inst, offer = _wave_launch(
             prov, lambda: _stage_pool(prov, spec, provider, ceiling),
             name=_pod_name(kind, run_id, _pod_hint(parent=from_run)),

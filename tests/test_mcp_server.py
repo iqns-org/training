@@ -653,3 +653,179 @@ def test_spend_approval_is_enforced_server_side(tmp_path, monkeypatch):
                             mini=True, dry=True, ctx=_ApprovalCtx(action="decline")))
     assert out["run_id"] == "approved-run-1"
     assert len(calls) == 1
+
+
+def test_destructive_tools_require_server_approval(monkeypatch):
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    term = tools["terminate_pod"]
+    called = []
+
+    class FakeProv:
+        def terminate(self, iid):
+            called.append(iid)
+            return True
+
+    monkeypatch.setattr(server, "get_provider", lambda provider="local": FakeProv())
+
+    out = asyncio.run(term.fn(instance_id="ip-9",
+                              ctx=_ApprovalCtx(action="decline")))
+    assert out["state"] == "approval_required"
+    assert called == []
+    ok = _ApprovalCtx(action="accept", approve=True)
+    out = asyncio.run(term.fn(instance_id="ip-9", ctx=ok))
+    assert out["terminated"] is True
+    assert called == ["ip-9"]
+    assert "destructive" in ok.messages[0]
+
+    reaps = []
+
+    def fake_reap(provider="local", dry=True):
+        reaps.append((provider, dry))
+        return {"dry": dry, "reaped": []}
+
+    monkeypatch.setattr(server.dispatch, "reap", fake_reap)
+    reap = tools["reap_pods"]
+    out = asyncio.run(reap.fn(provider="local", dry=False,
+                              ctx=_ApprovalCtx(action="decline")))
+    assert out["state"] == "approval_required" and reaps == []
+    out = asyncio.run(reap.fn(provider="local", dry=True))  # dry needs no ctx
+    assert out["dry"] is True and reaps == [("local", True)]
+
+    sweeps = []
+
+    def fake_sweep(bad_shas=None, apply=False):
+        sweeps.append((set(bad_shas or ()), apply))
+        return {"applied": apply, "deleted": []}
+
+    from orchestrator import hygiene
+    monkeypatch.setattr(hygiene, "sweep", fake_sweep)
+    lane = tools["lane_hygiene"]
+    out = asyncio.run(lane.fn(bad_shas=["abc"], apply=True,
+                              ctx=_ApprovalCtx(action="cancel")))
+    assert out["state"] == "approval_required" and sweeps == []
+    out = asyncio.run(lane.fn(bad_shas=["abc"], apply=False))
+    assert out["applied"] is False and sweeps == [({"abc"}, False)]
+
+
+def test_background_job_timeout_sets_cancel_before_late_launch():
+    import threading
+    import time
+    from mcp_trainer.jobs import run_registered
+
+    cancel = threading.Event()
+    late = []
+    started = time.time()
+
+    def call(on_run_id):
+        time.sleep(0.45)
+        if cancel.is_set():
+            return "cancelled-before-launch"
+        late.append(True)
+        on_run_id("late-run")
+        return "launched"
+
+    out = asyncio.run(run_registered(call, timeout_s=0.1,
+                                     cancel_event=cancel,
+                                     thread_name="test-job"))
+    assert out["state"] == "cancelled"
+    assert "did not register" in out["error"]
+    assert cancel.is_set()
+    time.sleep(0.5)
+    assert late == []
+
+
+def test_approval_form_carries_preflight_and_budget_evidence(tmp_path, monkeypatch):
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    st = tools["submit_training"]
+    r = tmp_path / "ev.yaml"
+    r.write_text("base_model: Qwen/Qwen3.5-0.8B\n")
+
+    def fake_submit(domain, recipe, **kw):
+        kw["on_run_id"]("ev-run")
+        return {"run_id": "ev-run"}
+
+    monkeypatch.setattr(server.dispatch, "submit", fake_submit)
+    monkeypatch.setattr(server.dispatch, "preflight",
+                        lambda *a, **k: {"verdict": "fits", "est_cost": 0.42})
+    monkeypatch.setattr(server, "budget_report",
+                        lambda provider="local": {"balance": 9.5,
+                                                  "budget_total": 20})
+    ctx = _ApprovalCtx(action="accept", approve=True)
+    out = asyncio.run(st.fn(domain="opencode", recipe=str(r), dry=False,
+                            ctx=ctx))
+    assert out["run_id"] == "ev-run"
+    assert '"preflight"' in ctx.messages[0]
+    assert '"est_cost":0.42' in ctx.messages[0]
+    assert '"budget"' in ctx.messages[0]
+
+
+def test_auth_env_roles_alias_body_limit_and_audit_file(monkeypatch, tmp_path,
+                                                        capsys):
+    from starlette.testclient import TestClient
+
+    from mcp_trainer import auth
+    from mcp_trainer.auth import BearerGate
+
+    async def ok_app(scope, receive, send):
+        while True:
+            msg = await receive()
+            if msg.get("type") != "http.request" or not msg.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b'{"ok":true}'})
+
+    audit_path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("MCP_TRAINER_AUDIT_LOG", str(audit_path))
+    client = TestClient(BearerGate(ok_app, token="static-secret"))
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "list_runs", "arguments": {}}})
+    hdr = {"Authorization": "Bearer a.b.c", "content-type": "application/json"}
+
+    # prefixed IdP group claim and env-configured write role both work
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "carol", "roles": ["grp:admin"]})
+    assert client.post("/mcp", content=body, headers=hdr).status_code == 200
+    monkeypatch.setenv("MCP_TRAINER_WRITE_ROLES", "custom-write")
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "dan", "groups": ["custom-write"]})
+    assert client.post("/mcp", content=body, headers=hdr).status_code == 200
+    rows = [json.loads(line.split("qtrain-audit ", 1)[1]) for line in audit_path.read_text().splitlines() if line.startswith("qtrain-audit ")]
+    assert any(r["principal"] == "carol" and r["role"] == "write" for r in rows)
+    assert any(r["principal"] == "dan" and r["role"] == "write" for r in rows)
+
+    # oversized request body is refused before parsing/forwarding
+    monkeypatch.setattr(auth, "MAX_BODY_BYTES", 16)
+    big = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                      "params": {"name": "list_runs",
+                                 "arguments": {"pad": "x" * 100}}})
+    r = client.post("/mcp", content=big, headers=hdr)
+    assert r.status_code == 413
+
+
+def test_list_runs_ledger_fallback_carries_feature_fields(tmp_path, monkeypatch):
+    import time
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    from orchestrator import progress as prog
+    monkeypatch.setattr(prog, "read_index", lambda *a, **k: [])
+    led = server._led()
+    rid = led.create("train", {"domain": "persona",
+                               "recipe": "persona/qwen.yaml",
+                               "base_model": "Qwen/Qwen3.5-0.8B",
+                               "from_run": "qwen#r1",
+                               "image": "img:v1"}, provider="runpod")
+    led.update(rid, state="done", artifact_uri="s3://a", price_hr=0.4,
+               est_cost=0.5)
+    time.sleep(0.01)
+    out = tools["list_runs"].fn(limit=5)
+    assert out["source"] == "ledger"
+    row = out["runs"][0]
+    assert row["run_id"] == rid
+    assert row["status"] == "done"
+    assert row["domain"] == "persona"
+    assert row["recipe"] == "persona/qwen.yaml"
+    assert row["base_model"] == "Qwen/Qwen3.5-0.8B"
+    assert row["from_run"] == "qwen#r1"
+    assert row["cost"] is not None
+    assert row["seconds"] is not None
