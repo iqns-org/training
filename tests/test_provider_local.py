@@ -265,3 +265,35 @@ def test_discover_gpus_counts_consumed_slice_memory(monkeypatch):
     gpus = p._discover_gpus()
     # 6 + 18 + 1 GiB > 24 GiB consumed -> no free capacity on the card.
     assert gpus[0]["free"] == 0
+
+
+def test_gpu_job_carries_fleet_labels_and_drain_identity(monkeypatch):
+    p = LocalProvider(ssh_host="me@mac00.quadra")
+    calls = []
+
+    def fake_kctl(remote_args, stdin=None, timeout=120):
+        calls.append((remote_args, stdin))
+        if remote_args[:2] == ["apply", "-f"]:
+            doc = yaml.safe_load((stdin or b"").decode())
+            if doc.get("kind") == "ModelLease":
+                return "created\n"
+            return "job created\n"
+        if "modellease" in remote_args and "get" in remote_args:
+            name = remote_args[-1]
+            return json.dumps({"metadata": {"name": name},
+                               "status": {"claimRef": f"{name}-claim"}})
+        return ""
+    monkeypatch.setattr(p, "_kctl", fake_kctl)
+    p.launch("train-gpu-y", "img@sha256:x", "local-gpu-daddy.quadra",
+             gpu_count=1, args="echo hi")
+    job_docs = [yaml.safe_load((b or b"").decode()) for _, b in calls
+                if b and yaml.safe_load(b.decode()).get("kind") == "Job"]
+    job = job_docs[0]
+    labels = job["metadata"]["labels"]
+    assert labels["quadra.iq/managed-by"] == "iq-fleet"
+    assert labels["quadra.iq/component"] == "trainer-job"
+    assert labels["quadra.iq/workload"] == "train-gpu-y"
+    env = {e["name"]: e["value"] for e in
+           job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["QUADRA_JOB_NAME"] == "train-gpu-y"
+    assert env["QUADRA_NAMESPACE"] == "quadra"

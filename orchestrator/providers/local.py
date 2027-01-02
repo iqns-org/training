@@ -50,6 +50,10 @@ kind: Job
 metadata:
   name: {name}
   namespace: {ns}
+  labels:
+    quadra.iq/managed-by: iq-fleet
+    quadra.iq/component: trainer-job
+    quadra.iq/workload: {name}
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: {deadline}
@@ -519,10 +523,17 @@ class LocalProvider:
                cloud: str = "COMMUNITY", env: dict[str, str] | None = None,
                args: str | None = None, deadline_seconds: int = 14400,
                **_ignored) -> Instance:
+        want_gpu = "gpu" in gpu_id
+        env_items = dict(env or {})
+        if want_gpu:
+            # Checkpoint-drain watcher identity: the trainer agent polls its
+            # own Job annotation `quadra.iq/drain=true` and acknowledges via
+            # `quadra.iq/drain-ack=true` once the training process stops.
+            env_items.setdefault("QUADRA_JOB_NAME", name)
+            env_items.setdefault("QUADRA_NAMESPACE", self.namespace)
         env_block = "\n".join(
             f"            - name: {k}\n              value: {json.dumps(str(v))}"
-            for k, v in (env or {}).items())
-        want_gpu = "gpu" in gpu_id
+            for k, v in env_items.items())
         # Phase A: GPU allocation goes through the fleet's ModelLease plane
         # (single allocator). One lease per GPU inside a `spec.workload` group;
         # the fleet controller owns the ResourceClaims. The Job references the

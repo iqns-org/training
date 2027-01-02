@@ -100,6 +100,11 @@ def start_job(req: JobRequest):
         runner.start()
     except RuntimeError as e:
         raise HTTPException(409, str(e)) from e
+    try:
+        from .drain import DrainWatcher
+        DrainWatcher(runner).start()
+    except Exception:  # noqa: BLE001 - drain watcher is best-effort
+        pass
     _active = runner
     return {"run_id": req.run_id, "state": "running"}
 
@@ -158,6 +163,11 @@ def start_boot_job() -> None:
                         runner.log_path, run["urls"], run.get("volume"),
                         run.get("gate"), attestation=run.get("attestation")))
     runner.start()
+    try:
+        from .drain import DrainWatcher
+        DrainWatcher(runner).start()
+    except Exception:  # noqa: BLE001 - drain watcher is best-effort
+        pass
     runner.start_heartbeat(volume=run.get("volume"), urls=run["urls"])
     _arm_deadman(runner, run)
     _active = runner
