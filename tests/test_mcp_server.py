@@ -57,6 +57,50 @@ def test_bearer_gate(monkeypatch):
     assert r.status_code == 200 and r.text == "inner"
 
 
+def test_operator_jwt_can_call_tools_other_jwts_stay_catalog_only(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from mcp_trainer import auth
+    from mcp_trainer.auth import BearerGate
+
+    async def ok_app(scope, receive, send):
+        # drain body like a real downstream app
+        while True:
+            msg = await receive()
+            if msg.get("type") != "http.request" or not msg.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b'{"ok":true}'})
+
+    gate = BearerGate(ok_app, token="static-secret")
+    client = TestClient(gate)
+    call_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": "list_runs", "arguments": {}}})
+    init_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": {}})
+    hdr = {"Authorization": "Bearer a.b.c"}
+
+    # admin JWT: full tools/call under the signed-in operator identity
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "admin", "roles": ["admin"]})
+    r = client.post("/mcp", content=call_body,
+                    headers={**hdr, "content-type": "application/json"})
+    assert r.status_code == 200
+    # operator role too
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "op", "roles": ["operator"]})
+    assert client.post("/mcp", content=call_body, headers=hdr).status_code == 200
+    # ordinary user JWT: discovery only; tools/call refused
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "user", "roles": ["user"]})
+    assert client.post("/mcp", content=init_body, headers=hdr).status_code == 200
+    assert client.post("/mcp", content=call_body, headers=hdr).status_code == 403
+    # static service bearer still full access
+    assert client.post("/mcp", content=call_body,
+                       headers={"Authorization": "Bearer static-secret"}).status_code == 200
+
+
 def test_gate_open_mode_needs_explicit_flag(monkeypatch):
     from starlette.testclient import TestClient
 

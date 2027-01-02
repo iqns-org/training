@@ -14,12 +14,15 @@ from __future__ import annotations
 import hmac
 import os
 
-# ── OAuth catalog-probe admission (2026-12-27) ────────────────────────────
+# ── OAuth admission (2026-12-27; role-aware 2027-01-02) ───────────────────
 # The fleet doorway presents its mcp-auth client_credentials JWT to list
-# MCP capabilities for /v1/mcps. Static service bearers keep full access;
-# a valid IdP JWT is admitted as CATALOG-ONLY: read-only MCP discovery
-# methods (initialize / */list / ping / notifications), never tools/call
-# or resource/prompt reads — least privilege for the probe identity.
+# MCP capabilities for /v1/mcps. Static service bearers keep full access.
+# A valid IdP JWT whose roles include `admin` or `operator` is the signed-in
+# operator driving the Train screens: it may call tools (trainer is an
+# operator tool). Every other valid JWT stays CATALOG-ONLY: discovery
+# methods (initialize / */list / ping / notifications) only, never
+# tools/call or resource/prompt reads — least privilege for probes and
+# ordinary users.
 _OAUTH_ISSUER = os.environ.get("MCP_OAUTH_ISSUER", "https://idp.quadra.lan")
 _OAUTH_AUDIENCE = os.environ.get("MCP_OAUTH_AUDIENCE", "https://quadra.lan")
 _OAUTH_JWKS_URL = os.environ.get(
@@ -35,7 +38,7 @@ _JWK_LOCK = __import__("threading").Lock()
 
 
 def _verify_oauth(token):
-    """Return True iff `token` is a valid mcp-auth JWT for this audience."""
+    """Return decoded claims iff `token` is a valid mcp-auth JWT for this audience."""
     global _JWK_CLIENT
     import jwt as _jwt
     with _JWK_LOCK:
@@ -45,12 +48,21 @@ def _verify_oauth(token):
         client = _JWK_CLIENT
     try:
         key = client.get_signing_key_from_jwt(token)
-        _jwt.decode(
+        return _jwt.decode(
             token, key.key, algorithms=["RS256"], issuer=_OAUTH_ISSUER,
             audience=_OAUTH_AUDIENCE, options={"require": ["exp"]})
-        return True
     except Exception:
+        return None
+
+
+def _operator_claims(claims) -> bool:
+    """True when a verified JWT carries an operator/admin role claim."""
+    roles = (claims or {}).get("roles", [])
+    if isinstance(roles, str):
+        roles = [roles]
+    if not isinstance(roles, list):
         return False
+    return any(r in ("admin", "operator") for r in roles)
 
 
 def _body_has_method(body, allowed):
@@ -95,9 +107,13 @@ class BearerGate:
         static_ok = bool(self.token) and got == f"Bearer {self.token}"
         if not static_ok and got.startswith("Bearer "):
             supplied = got[len("Bearer "):].strip()
-            if supplied.count(".") == 2 and _verify_oauth(supplied):
-                # Catalog-only admission (least privilege for the doorway
-                # probe identity): discovery methods only, never tools/call.
+            claims = _verify_oauth(supplied) if supplied.count(".") == 2 else None
+            if claims is not None:
+                # Signed-in operators drive the full trainer surface under
+                # their own IdP identity; every other verified JWT keeps the
+                # catalog-only posture (discovery methods only).
+                if _operator_claims(claims):
+                    return await self.app(scope, receive, send)
                 if path != "/mcp" and not path.startswith("/mcp/"):
                     return await self._reply(
                         send, 403, b'{"error":"catalog-only token"}')
