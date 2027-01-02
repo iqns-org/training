@@ -56,6 +56,7 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      terminationGracePeriodSeconds: 60
       tolerations:
         - key: nvidia.com/gpu
           operator: Exists
