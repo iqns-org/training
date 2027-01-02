@@ -1,9 +1,25 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import yaml
 
 from mcp_trainer import server
+
+
+class _ApprovalCtx:
+    """Minimal Context stand-in for direct tool.fn tests."""
+    def __init__(self, action="accept", approve=True):
+        self.action = action
+        self.approve = approve
+        self.messages = []
+
+    async def elicit(self, message, response_type=None, **kwargs):
+        self.messages.append(message)
+        if self.action != "accept":
+            return SimpleNamespace(action=self.action)
+        data = response_type(approve=self.approve) if response_type is not None else {"approve": self.approve}
+        return SimpleNamespace(action="accept", data=data)
 
 
 def _tool_names():
@@ -175,7 +191,8 @@ def test_laws_surface_and_pair_parity(tmp_path, monkeypatch):
     ra.write_text("base_model: X/Y\n")
     rb = tmp_path / "b.yaml"
     rb.write_text("base_model: X/Z\n")
-    out = st.fn(domain="opencode", recipe=str(ra), pair=str(rb), mini=True)
+    out = asyncio.run(st.fn(domain="opencode", recipe=str(ra), pair=str(rb),
+                            mini=True, ctx=_ApprovalCtx()))
     assert out["run_id"] == "test-pair-run"
     assert seen["pair"] == rb
 
@@ -523,3 +540,116 @@ def test_docs_resource_index_serve_and_traversal(tmp_path, monkeypatch):
     c = asyncio.run(
         server.mcp.read_resource("trainer://docs/x.sh")).contents[0]
     assert "not a serveable doc" in c.content
+
+
+def test_write_tool_set_matches_server_annotations():
+    """The gate's read/write classification must follow the server's own
+    tool annotations; drift would either leak a write to a read role or
+    needlessly refuse a read."""
+    from mcp_trainer import auth
+    tools = asyncio.run(server.mcp.list_tools())
+    declared_writes = set()
+    for t in tools:
+        ann = t.annotations
+        ro = None
+        if ann is not None:
+            ro = getattr(ann, "read_only_hint", None)
+            if ro is None:
+                ro = getattr(ann, "readOnlyHint", None)
+        if ro is not True:
+            declared_writes.add(t.name)
+    assert declared_writes == auth.WRITE_TOOLS
+
+
+def test_auth_read_role_allows_reads_refuses_writes_and_audits_principal(monkeypatch, capsys):
+    from starlette.testclient import TestClient
+
+    from mcp_trainer import auth
+    from mcp_trainer.auth import BearerGate
+
+    async def ok_app(scope, receive, send):
+        while True:
+            msg = await receive()
+            if msg.get("type") != "http.request" or not msg.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b'{"ok":true}'})
+
+    client = TestClient(BearerGate(ok_app, token="static-secret"))
+
+    def call_body(name):
+        return json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                           "params": {"name": name, "arguments": {}}})
+
+    hdr = {"Authorization": "Bearer a.b.c", "content-type": "application/json"}
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "alice", "roles": ["viewer"]})
+    # read tool allowed for read role
+    assert client.post("/mcp", content=call_body("list_runs"), headers=hdr).status_code == 200
+    # write tool refused at the gate (never forwarded)
+    r = client.post("/mcp", content=call_body("submit_training"), headers=hdr)
+    assert r.status_code == 403
+    assert "read-only role" in r.text
+    out = capsys.readouterr().out
+    audit_rows = [json.loads(line.split("qtrain-audit ", 1)[1])
+                  for line in out.splitlines() if line.startswith("qtrain-audit ")]
+    assert any(row["principal"] == "alice" and row["tool"] == "list_runs"
+               and row["decision"] == "allow" and row["role"] == "read"
+               for row in audit_rows)
+    assert any(row["principal"] == "alice" and row["tool"] == "submit_training"
+               and row["decision"] == "deny-read-only" for row in audit_rows)
+
+    # explicit trainer:write grant restores write access under the principal
+    monkeypatch.setattr(auth, "_verify_oauth",
+                        lambda tok: {"sub": "bob", "roles": ["trainer:write"]})
+    assert client.post("/mcp", content=call_body("submit_training"),
+                       headers=hdr).status_code == 200
+    out = capsys.readouterr().out
+    assert any('"principal":"bob"' in line and '"tool":"submit_training"'
+               for line in out.splitlines() if line.startswith("qtrain-audit "))
+
+
+def test_spend_approval_is_enforced_server_side(tmp_path, monkeypatch):
+    """Non-dry paid launches require an accepted MCP elicitation with
+    approve=true regardless of any workflow prose; dry runs never spend."""
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    st = tools["submit_training"]
+    # Context is injected, never part of the public schema
+    assert "ctx" not in ((st.parameters or {}).get("properties") or {})
+    r = tmp_path / "approve.yaml"
+    r.write_text("base_model: Qwen/Qwen3.5-0.8B\n")
+    calls = []
+
+    def fake_submit(domain, recipe, **kw):
+        calls.append({"domain": domain, "recipe": recipe, **kw})
+        kw["on_run_id"]("approved-run-1")
+        return {"run_id": "approved-run-1"}
+
+    monkeypatch.setattr(server.dispatch, "submit", fake_submit)
+
+    # decline, cancel, and approve=false all refuse BEFORE dispatch
+    for ctx in (_ApprovalCtx(action="decline"),
+                _ApprovalCtx(action="cancel"),
+                _ApprovalCtx(action="accept", approve=False)):
+        out = asyncio.run(st.fn(domain="opencode", recipe=str(r),
+                                mini=True, dry=False, ctx=ctx))
+        assert out.get("state") == "approval_required"
+        assert "nothing was launched" in out["error"]
+        assert calls == []
+        assert ctx.messages and "submit_training" in ctx.messages[0]
+
+    # accepted approve=true launches
+    ok_ctx = _ApprovalCtx(action="accept", approve=True)
+    out = asyncio.run(st.fn(domain="opencode", recipe=str(r),
+                            mini=True, dry=False, ctx=ok_ctx))
+    assert out["run_id"] == "approved-run-1"
+    assert len(calls) == 1
+    assert "max_runtime" in ok_ctx.messages[0]
+
+    # dry run is free and needs no approval/context
+    calls.clear()
+    out = asyncio.run(st.fn(domain="opencode", recipe=str(r),
+                            mini=True, dry=True, ctx=_ApprovalCtx(action="decline")))
+    assert out["run_id"] == "approved-run-1"
+    assert len(calls) == 1

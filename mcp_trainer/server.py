@@ -10,6 +10,7 @@ the ledger + lane heartbeat.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -19,7 +20,8 @@ from pathlib import Path
 
 import yaml
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from pydantic import BaseModel, Field
 
 from orchestrator import dispatch, notify, progress, storage
 from orchestrator.config import ROOT, corpora_dir, load_dotenv, resolve_recipe
@@ -27,7 +29,7 @@ from orchestrator.ledger import Ledger
 from orchestrator.providers import available_providers, get_provider
 
 from . import __version__
-from .auth import BearerGate
+from .auth import BearerGate, current_caller
 
 mcp = FastMCP(
     "trainer",
@@ -44,6 +46,46 @@ LEDGER = "state/ledger.db"
 
 def _led() -> Ledger:
     return Ledger(ROOT / LEDGER)
+
+
+# ------------------------------------------------------ server-side approval
+class SpendApproval(BaseModel):
+    """MCP elicitation form for a paid launch (server-side money gate)."""
+    approve: bool = Field(
+        description="Explicit approval to spend GPU money and launch this run")
+
+
+async def _require_spend_approval(ctx: Context, *, tool: str,
+                                  summary: dict) -> str | None:
+    """Enforce explicit human approval for every non-dry paid launch at the
+    server, independent of any agent workflow prose. Returns an error string
+    when not approved, None when accepted with approve=true."""
+    caller = current_caller()
+    principal = caller.id if caller is not None else "unknown"
+    body = json.dumps(summary, default=str, separators=(",", ":"))
+    message = (
+        f"Approve paid {tool}? principal={principal}. "
+        f"Request: {body}. No GPU is launched unless approve=true.")
+    try:
+        result = await ctx.elicit(message, response_type=SpendApproval)
+    except Exception as e:                                # noqa: BLE001
+        return (f"spend approval unavailable ({type(e).__name__}: "
+                f"{str(e)[:160]}); nothing was launched")
+    action = getattr(result, "action", "")
+    if action != "accept":
+        return f"spend approval {action or 'unavailable'}; nothing was launched"
+    data = getattr(result, "data", None)
+    if isinstance(data, dict):
+        approved = data.get("approve")
+    else:
+        approved = getattr(data, "approve", None)
+    if approved is not True:
+        return "spend approval not granted (approve is not true); nothing was launched"
+    print("qtrain-audit " + json.dumps({
+        "event": "trainer.spend_approved", "principal": principal,
+        "tool": tool, "summary": summary,
+    }, default=str, separators=(",", ":")), flush=True)
+    return None
 
 
 # ------------------------------------------------------------------- lore
@@ -618,16 +660,17 @@ def list_recipes(domain: str | None = None) -> dict:
 
 
 @mcp.tool(title="Submit Training", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
-def submit_training(domain: str, recipe: str, mini: bool = True,
-                    subset: int = 0,
-                    overrides: dict | None = None,
-                    gpus: list[str] | None = None, tier: str | None = None,
-                    max_runtime: int = 3600, max_cost: float | None = None,
-                    dry: bool = False, provider: str = "local",
-                    pair: str | None = None,
-                    pair_mode: str = "concurrent",
-                    force_guards: list[str] | None = None,
-                    retrain: bool = False) -> dict:
+async def submit_training(domain: str, recipe: str, mini: bool = True,
+                          subset: int = 0,
+                          overrides: dict | None = None,
+                          gpus: list[str] | None = None, tier: str | None = None,
+                          max_runtime: int = 3600, max_cost: float | None = None,
+                          dry: bool = False, provider: str = "local",
+                          pair: str | None = None,
+                          pair_mode: str = "concurrent",
+                          force_guards: list[str] | None = None,
+                          retrain: bool = False,
+                          ctx: Context = None) -> dict:
     """Launch background training (pilot mini first; pair= CO-TENANT; micro_batch_size 1; never pair FFT); poll job_status(run_id)."""
     recipe_path = resolve_recipe(recipe)
     if not recipe_path.is_file():
@@ -637,6 +680,16 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
         pair_path = resolve_recipe(pair)
         if not pair_path.is_file():
             return {"error": f"pair recipe not found: {pair}"}
+    if not dry:
+        denied = await _require_spend_approval(ctx, tool="submit_training", summary={
+            "domain": domain, "recipe": recipe, "pair": pair,
+            "pair_mode": pair_mode, "provider": provider, "tier": tier,
+            "gpus": gpus or [], "mini": mini, "max_runtime": max_runtime,
+            "max_cost": max_cost, "force_guards": force_guards or [],
+            "retrain": retrain,
+        })
+        if denied:
+            return {"error": denied, "state": "approval_required"}
     holder: dict = {}
     gate = threading.Event()
 
@@ -671,7 +724,7 @@ def submit_training(domain: str, recipe: str, mini: bool = True,
         if "error" in holder or "result" in holder:      # failed pre-ledger
             return {"error": holder.get("error"),
                     "result": holder.get("result")}
-        time.sleep(0.25)
+        await asyncio.sleep(0.25)
     return {"error": "staging did not register a run within 240s"}
 
 
@@ -801,13 +854,23 @@ def job_status(run_id: str) -> dict:
 
 
 @mcp.tool(title="Submit Stage", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
-def submit_stage(kind: str, from_run: str, base_model: str | None = None,
-                 provider: str = "local", max_runtime: int = 3600,
-                 max_cost: float | None = None, dry: bool = False,
-                 fresh_holdout: bool = False,
-                 score_base: bool = False,
-                 leg: str = "") -> dict:
+async def submit_stage(kind: str, from_run: str, base_model: str | None = None,
+                       provider: str = "local", max_runtime: int = 3600,
+                       max_cost: float | None = None, dry: bool = False,
+                       fresh_holdout: bool = False,
+                       score_base: bool = False,
+                       leg: str = "",
+                       ctx: Context = None) -> dict:
     """Submit a non-blocking stage (merge/onnx/int8/awq) on a finished run; poll job_status(run_id)."""
+    if not dry:
+        denied = await _require_spend_approval(ctx, tool="submit_stage", summary={
+            "kind": kind, "from_run": from_run, "base_model": base_model,
+            "provider": provider, "max_runtime": max_runtime,
+            "max_cost": max_cost, "fresh_holdout": fresh_holdout,
+            "score_base": score_base, "leg": leg,
+        })
+        if denied:
+            return {"error": denied, "state": "approval_required"}
     holder: dict = {}
     gate = threading.Event()
 
@@ -834,20 +897,28 @@ def submit_stage(kind: str, from_run: str, base_model: str | None = None,
             return {"run_id": holder["run_id"], "state": "submitted"}
         if "error" in holder or "result" in holder:
             return {"error": holder.get("error"), "result": holder.get("result")}
-        time.sleep(0.25)
+        await asyncio.sleep(0.25)
     return {"error": "stage did not register within 60s"}
 
 
 @mcp.tool(title="Convert Model", annotations={"readOnlyHint": False, "openWorldHint": True}, meta={"async": True})
-def convert_model(from_run: str, format: str = "gguf",
-                  provider: str = "local", max_runtime: int = 3600,
-                  max_cost: float | None = None, dry: bool = False,
-                  leg: str = "") -> dict:
+async def convert_model(from_run: str, format: str = "gguf",
+                        provider: str = "local", max_runtime: int = 3600,
+                        max_cost: float | None = None, dry: bool = False,
+                        leg: str = "",
+                        ctx: Context = None) -> dict:
     """Convert a finished run's merged model to gguf (non-blocking); poll job_status(run_id)."""
     if format.strip().lower() != "gguf":
         return {"status": "error",
                 "error": f"convert format {format!r} not wired yet "
                          "(have: gguf; awq/onnx/int8 go via submit_stage)"}
+    if not dry:
+        denied = await _require_spend_approval(ctx, tool="convert_model", summary={
+            "from_run": from_run, "format": format, "provider": provider,
+            "max_runtime": max_runtime, "max_cost": max_cost, "leg": leg,
+        })
+        if denied:
+            return {"error": denied, "state": "approval_required"}
     holder: dict = {}
     gate = threading.Event()
 
@@ -875,7 +946,7 @@ def convert_model(from_run: str, format: str = "gguf",
         if "error" in holder or "result" in holder:
             return {"error": holder.get("error"),
                     "result": holder.get("result")}
-        time.sleep(0.25)
+        await asyncio.sleep(0.25)
     return {"error": "conversion did not register within 60s"}
 
 
