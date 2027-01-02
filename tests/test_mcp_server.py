@@ -829,3 +829,21 @@ def test_list_runs_ledger_fallback_carries_feature_fields(tmp_path, monkeypatch)
     assert row["from_run"] == "qwen#r1"
     assert row["cost"] is not None
     assert row["seconds"] is not None
+
+
+def test_budget_trend_is_ledger_backed_chronological(tmp_path, monkeypatch):
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    led = server._led()
+    r1 = led.create("train", {"domain": "a"}, provider="local")
+    led.update(r1, state="done", price_hr=0.4, est_cost=0.2)
+    import time as _t
+    _t.sleep(0.01)
+    r2 = led.create("train", {"domain": "b"}, provider="local")
+    led.update(r2, state="done", price_hr=0.4, est_cost=0.3)
+    out = tools["budget_trend"].fn(limit=10, provider="local")
+    assert out["source"] == "ledger"
+    assert out["count"] == 2
+    assert [p["run_id"] for p in out["points"]] == [r1, r2]
+    assert all(p["cost"] is not None for p in out["points"])
+    assert "recorded" in out["semantics"]

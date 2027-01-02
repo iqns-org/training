@@ -59,110 +59,19 @@ PAIR_SEQ_MIN_VRAM = int(os.environ.get("QTRAIN_PAIR_SEQ_MIN_VRAM", "28"))
 
 
 
-def _tolerant_get(get_run, key: str, state: dict, limit: int = 5):
-    """Lane reads during the watch loop can blip (network, provider API);
-    tolerate a few consecutive failures before declaring the lane dead.
-    `state` tracks the streak across loop iterations."""
-    try:
-        data = get_run(key)
-        state["errors"] = 0
-        return data
-    except Exception:
-        state["errors"] = state.get("errors", 0) + 1
-        if state["errors"] >= limit:
-            raise
-        return None
+from .lane_io import (  # noqa: E402,F401
+    _finish_done, _keepalive_public_lane, _progress_tick, _tolerant_get,
+)
+from .lane_io import _index_write as _lane_index_write  # noqa: E402
+from .lane_io import _harvest as _lane_harvest  # noqa: E402
 
 
-def _progress_tick(run_id: str, get_run, put_run, price_hr, started: float,
-                   memo: dict) -> None:
-    """wandb-lite (SPEC 14): join the live heartbeat into a durable history
-    row (progress.jsonl — S3 has no append, so read-modify-write a file
-    that stays KB-small), and emit progress events on state change or a
-    >=10% step jump. Everything here is best-effort BY DESIGN: a broken
-    history sink must never affect the run; the heartbeat + manifest
-    remain the authoritative signals."""
-    sstate = memo.setdefault("status", {})
-    raw = _tolerant_get(get_run, f"runs/{run_id}/status.json", sstate)
-    if raw is None:
-        return
-    try:
-        st = json.loads(raw.decode() if isinstance(raw, (bytes, bytearray))
-                        else raw)
-    except (ValueError, UnicodeDecodeError):
-        return
-    if not isinstance(st, dict):
-        return
-    row = {"ts": round(time.time(), 3)}
-    for k in ("state", "step", "total", "loss", "epoch"):
-        if st.get(k) is not None:
-            row[k] = st[k]
-    if price_hr and started:
-        row["cost"] = round(price_hr * (time.time() - started) / 3600, 4)
-    sig = (row.get("state"), row.get("step"), row.get("cost"))
-    if sig == memo.get("sig"):
-        return
-    memo["sig"] = sig
-    if put_run:
-        try:
-            key = f"runs/{run_id}/progress.jsonl"
-            prev = get_run(key) or b""
-            if isinstance(prev, str):
-                prev = prev.encode()
-            put_run(key, prev + (json.dumps(row) + "\n").encode())
-        except Exception:                              # noqa: BLE001
-            pass
-    pct = (100.0 * row["step"] / row["total"]) if row.get("total") else None
-    prev_pct = memo.get("pct")
-    jumped = pct is not None and (prev_pct is None or abs(pct - prev_pct) >= 10)
-    if row.get("state") != memo.get("state") or jumped:
-        memo["pct"], memo["state"] = pct, row.get("state")
-        notify.emit("progress", run_id,
-                    pct=round(pct, 1) if pct is not None else None,
-                    **{k: v for k, v in row.items() if k != "ts"})
+def _index_write(*args, **kwargs):
+    return _lane_index_write(*args, **kwargs)
 
 
-def _index_write(run_id: str, get_run, put_run, *, cost, price_hr,
-                 started, led=None) -> None:
-    """Append this run's flat rollup to runs/index.jsonl on the lane
-    (SPEC 14c). Manifest + run.log are re-read from the lane (they were
-    just written; cheap and lane-agnostic) so the record works for harvests
-    from ANY controller — the local sqlite stays orchestrator-private, the
-    index is the shared UI view. Best-effort: index failure never touches
-    the run's terminal state."""
-    try:
-        man_raw = get_run(f"runs/{run_id}/manifest.json")
-        if not man_raw:
-            return
-        man = json.loads(man_raw.decode() if isinstance(
-            man_raw, (bytes, bytearray)) else man_raw)
-        row = led.get(run_id) if led else None
-        log = get_run(f"runs/{run_id}/run.log") or b""
-        if isinstance(log, (bytes, bytearray)):
-            log = log.decode(errors="replace")
-        progress.append_index(
-            progress.build_record(
-                run_id, man, row, provider=(row or {}).get("provider")
-                or "local", seconds=time.time() - started, cost=cost,
-                price_hr=price_hr, log_text=log), get_run, put_run)
-    except Exception:                              # noqa: BLE001
-        pass
-
-
-def _keepalive_public_lane() -> None:
-    """Quick tunnels idle-expire; during training the pod sends no traffic,
-    so the orchestrator pings the public endpoint each poll cycle (presign
-    lane only; no-op when public == LAN or volume lane)."""
-    import httpx
-    pub = os.environ.get("S3_PUBLIC_ENDPOINT", "").rstrip("/")
-    lan = os.environ.get("S3_ENDPOINT", "").rstrip("/")
-    if not pub or pub == lan:
-        return
-    try:
-        httpx.get(f"{pub}/minio/health/live", timeout=10)
-    except Exception:
-        pass  # keepalive only — the presigned calls surface real errors
-
+def _harvest(run_id, manifest_raw, get_run, led, result):
+    return _lane_harvest(run_id, manifest_raw, get_run, led, result, root=ROOT)
 
 def _watch(run_id: str, get_run, result: dict, led: Ledger, poll: int,
            started: float, max_runtime: int, prov=None, inst_id: str = "",
@@ -284,40 +193,7 @@ def _watch(run_id: str, get_run, result: dict, led: Ledger, poll: int,
     raise ProviderError("max runtime exceeded without manifest")
 
 
-def _finish_done(run_id: str, started: float, price_hr, get_run=None,
-                 put_run=None, kind: str = "", status: str = "succeeded",
-                 led=None) -> None:
-    """Terminal signal for the progress channel: final history row (best
-    effort) + a run_done or run_gated event. Gate-FAILED harvests are NOT
-    'done' — they delivered a manifest whose artifact gate refused, so
-    they must not train the self-calibration stats either (a failed run's
-    duration is not the duration of success)."""
-    cost = (round(price_hr * (time.time() - started) / 3600, 4)
-            if price_hr else None)
-    if get_run and put_run:
-        try:
-            key = f"runs/{run_id}/progress.jsonl"
-            prev = get_run(key) or b""
-            if isinstance(prev, str):
-                prev = prev.encode()
-            put_run(key, prev + (json.dumps(
-                {"ts": round(time.time(), 3), "state": status,
-                 "cost": cost}) + "\n").encode())
-        except Exception:                              # noqa: BLE001
-            pass
-    if get_run and put_run:
-        _index_write(run_id, get_run, put_run, cost=cost,
-                     price_hr=price_hr, started=started, led=led)
-    if status == "succeeded":
-        if kind:
-            budget.record_observed(kind, (time.time() - started) / 60)
-        notify.emit("run_done", run_id, cost=cost,
-                    seconds=round(time.time() - started))
-    else:
-        notify.emit("run_gated", run_id, status=status, cost=cost,
-                    seconds=round(time.time() - started))
-
-
+from .lane_io import _finish_done  # noqa: E402,F401
 from .pod_identity import (  # noqa: E402,F401
     JOB_KINDS, _ALLOC_ENV, _max_wait, _pod_hint, _pod_name, _pod_stop_env,
     _warn_deadman_inert, pod_stop_token, SETTLED,
@@ -422,348 +298,28 @@ def _wave_launch(prov, offers_fn, *, name, image, env, lk, run_id, kind,
         delay = min(delay * 2, backoff_cap)
 
 
+from . import reap_ops as _reap_ops  # noqa: E402
+
+
+# Pod-create sites: train/stage in this module and relaunch in
+# orchestrator/reap_ops.py all carry "DEADMAN_GRACE_S" from QTRAIN_DEADMAN_GRACE_S.
+
+
 def reap(provider: str = "local", *, grace: int | None = None,
          dry: bool = False) -> dict:
-    """Idempotent GPU hygiene (SPEC 14): terminate live pods that have NO
-    ACTIVE TASK behind them. Rules, in order:
-
-      * only pods OUR naming scheme produced are candidates — kind-first
-        (train-/merge-/onnx-/int8-/awq-) or the legacy trainer- prefix;
-        other workflows sharing the account are not ours to touch;
-      * claimed by THIS ledger with an open state -> KEEP (live run;
-        terminating it would destroy paid work);
-      * claimed by THIS ledger in a settled state -> leak from a crashed
-        watch cycle: terminate;
-      * unclaimed HERE but matching a settled run's id suffix in the pod
-        name -> stale pod whose claim row moved on: terminate;
-      * fully unclaimed -> it may live in ANOTHER controller's ledger
-        (mcp-trainer keeps its own). Kept with a reason unless
-        QTRAIN_REAP_UNCLAIMED=1 declares this the single controller.
-
-    Grace protects the launch->ledger-write window (a dispatch in flight
-    is not a leak)."""
-    if grace is None:
-        grace = int(os.environ.get("QTRAIN_REAP_GRACE", "900"))
-    unclaimed_ok = os.environ.get("QTRAIN_REAP_UNCLAIMED", "") == "1"
-    led = Ledger(ROOT / "state" / "ledger.db")
-    prov = get_provider(provider)
-    claims = {r["instance_id"]: r for r in led.list() if r["instance_id"]}
-    by_suffix = {r["run_id"][-8:]: r for r in led.list()}
-    killed, kept = [], []
-    for inst in prov.list_instances():
-        if not inst.alive or not pod_is_ours(inst.name or ""):
-            continue
-        row = claims.get(inst.id)
-        why = ""
-        if row is None:
-            # identity = trailing run-suffix token (works for hint-bearing
-            # names trainer-<kind>.<hint>-<suffix> AND legacy plain ones)
-            row2 = by_suffix.get(inst.name[-8:])
-            if row2 is not None and row2["state"] in SETTLED:
-                row, why = row2, (f"stale pod of settled run "
-                                  f"{row2['run_id'][-8:]} "
-                                  f"(state={row2['state']})")
-            else:
-                age = inst.created_epoch
-                if age is not None and time.time() - age < grace:
-                    kept.append({"id": inst.id, "why": "within launch grace"})
-                    continue
-                if not unclaimed_ok:
-                    kept.append({"id": inst.id, "why": "unclaimed here — "
-                                 "another controller may own it "
-                                 "(QTRAIN_REAP_UNCLAIMED=1)"})
-                    continue
-                why = "unclaimed beyond grace"
-        elif row["state"] in SETTLED:
-            why = f"terminal claim (state={row['state']})"
-        else:
-            kept.append({"id": inst.id,
-                         "why": f"open run {row['run_id'][-8:]} "
-                                f"({row['state']})"})
-            continue
-        item = {"id": inst.id, "gpu": inst.gpu_type, "why": why,
-                "run_id": row["run_id"] if row is not None else ""}
-        if dry:
-            item["dry"] = True
-            killed.append(item)
-            continue
-        try:
-            prov.terminate(inst.id)
-            killed.append(item)
-            notify.emit("reaped", item["run_id"], pod=inst.id, why=why)
-        except Exception as e:                              # noqa: BLE001
-            item["error"] = str(e)[:160]
-            killed.append(item)
-    return {"provider": provider, "killed": killed, "kept": kept,
-            "grace_s": grace, "unclaimed_kill": unclaimed_ok}
+    return _reap_ops.reap(provider, grace=grace, dry=dry)
 
 
 def relaunch(run_id: str, *, poll: int = 20, max_runtime: int = 4 * 3600,
              max_wait: int | None = None) -> dict:
-    """Bring the GPU up for a STAGED-BUT-NEVER-LAUNCHED run (crash
-    between payload staging and pod launch). Idempotent by construction:
-    the lane payload IS the complete job contract — same run_id, prefix,
-    gate — so nothing is re-staged; wave-launch + watch, done. Defaults
-    to the env capacity-wait: recovery SHOULD wait for stock, because
-    fast-failing here flips the row terminal and LOSES the run — exactly
-    the non-idempotency this path exists to remove."""
-    led = Ledger(ROOT / "state" / "ledger.db")
-    row = led.get(run_id)
-    result = {"run_id": run_id}
-    if row is None:
-        return {"status": "error", "error": f"no such run: {run_id}"}
-    if row["instance_id"]:
-        return {"status": "error", "error": "already has an instance — "
-                "use resume, not relaunch"}
-    if row["state"] != "pending":
-        return {"status": "error", "error": f"state={row['state']}, "
-                "not pending — nothing to relaunch"}
-    provider = row["provider"] or "local"
-    spec = json.loads(row["spec_json"] or "{}")
-    is_stage = row["kind"] == "stage"
-    pod_id = ""
-    try:
-        if provider == "local":
-            mount = os.environ.get("LOCAL_MOUNT", "/data")
-            get_run = storage.host_get
-            put_run = lambda k, d, ct="": storage.host_put(k, d)  # noqa: E731
-            vol = None
-            lane = "host"
-        elif provider == "runpod":
-            vol = storage.vol_cfg()
-            if not vol:
-                raise ProviderError("volume lane not configured")
-            mount = vol["mount"]
-            get_run = storage.vol_get
-            put_run = lambda k, d, ct="": storage.vol_put(k, d)  # noqa: E731
-            lane = "volume"
-        elif provider == "gpuai":
-            # presign lane: rustfs + public URLs (jobs can't mount the
-            # RunPod volume; agent self-boots from JOB_PAYLOAD_URL)
-            get_run = storage.get_object
-            put_run = lambda k, d, ct="": storage.put_object(k, d, ct)  # noqa: E731
-            vol = None
-            lane = "presign"
-        else:
-            raise ProviderError(f"relaunch: provider {provider!r} "
-                                "unsupported")
-        raw = get_run(f"runs/{run_id}/payload.json")
-        if raw is None:
-            raise ProviderError("payload missing on lane — nothing to "
-                                "relaunch")
-        payload = json.loads(raw)
-        meta = payload.get("meta") or {}
-        if not payload.get("volume"):
-            raise ProviderError("presign-lane payloads cannot relaunch "
-                                "(signed URLs expire) — resubmit instead")
-        result["lane"] = lane
-        kind = (spec.get("kind") if is_stage else "train") or "train"
-        if is_stage and kind not in STAGE_SPECS:
-            raise ProviderError(f"stage kind {kind!r} unknown")
-        token = hashlib.sha256(run_id.encode()).hexdigest()[:24]
-        if is_stage:
-            s = STAGE_SPECS[kind]
-            image = _stage_image(s)
-            ceiling = s.get("max_price_hr", 1.50)
-            offers_fn = lambda: _stage_pool(prov, s, provider, ceiling)  # noqa: E731
-            rate_bound = 0.0 if provider == "local" else ceiling
-        else:
-            s = None
-            image = _image_ref()
-            ceiling = float(os.environ.get("QTRAIN_MAX_PRICE_HR", "1.50"))
-            # THE FLOOR RIDES THE CONTRACT (9ddeb5 post-mortem): a pair
-            # relaunch on single-leg thinking picked a 16GB card and
-            # re-burned the exact OOM the floor exists to prevent. Pair
-            # shape is readable straight off the lane payload (configs[]
-            # = two legs); recovery must respect it like submit does.
-            pair_floor = bool(payload.get("configs"))
-            pmode = (payload.get("meta") or {}).get("pair_mode",
-                                                    "concurrent")
-            offers_fn = lambda: _train_pool(  # noqa: E731
-                prov, None, None, vol, ceiling,
-                min_vram=((PAIR_SEQ_MIN_VRAM if pmode == "sequential"
-                           else PAIR_MIN_VRAM)
-                          if pair_floor else 0))
-            rate_bound = ceiling
-        env = {"JOB_PAYLOAD_PATH":
-               f"{payload['volume']['mount']}/runs/{run_id}/payload.json",
-               "AGENT_TOKEN": token, "IMAGE_TAG": image,
-               **_ALLOC_ENV,
-               "DEADMAN_GRACE_S": os.environ.get("QTRAIN_DEADMAN_GRACE_S",
-                                            "600"),
-               **_pod_stop_env(run_id)}
-        prov = get_provider(provider)
-        lk = ({"volume_id": vol["bucket"], "volume_path": vol["mount"],
-               "data_center": vol["dc"]} if provider == "runpod" else {})
-        # CRASH-AFTER-LAUNCH (9ddeb5 class): if the original dispatch died
-        # between pod-create and the ledger instance write, the row is
-        # 'pending + no instance' YET A POD LIVES. The name contract
-        # (SPEC 14b: pod name ENDS with run_id[-8:]) lets relaunch ATTACH
-        # it — two pods racing one lane is the non-idempotency this path
-        # explicitly denies.
-        try:
-            ours = [i for i in prov.list_instances()
-                    if i.alive and (i.name or "").endswith(run_id[-8:])]
-        except Exception:                                  # noqa: BLE001
-            ours = []
-        if ours:
-            inst = ours[0]
-            pod_id = inst.id
-            result["kind"] = kind
-            led.update(run_id, state="provisioning", instance_id=inst.id,
-                       base_url=getattr(inst, "base_url", "") or "")
-            result["instance"] = {"id": inst.id, "attached": True}
-            notify.emit("relaunch_attach", run_id, kind=kind, pod=inst.id,
-                        note="crash-after-launch: attached live pod, "
-                             "no second launch")
-            _watch(run_id, get_run, result, led, poll,
-                   started=row["created_at"], max_runtime=max_runtime,
-                   prov=prov, inst_id=inst.id, put_run=put_run)
-            return result
-        result["kind"] = kind
-        # budget profile rides the row spec (serve-bench-exec law): a
-        # crash-resume must size the kill threshold like the original
-        # submit, not the stale probe-era median
-        bk = (meta.get("budget_kind") or spec.get("budget_kind")
-              or budget_kind(kind)) if is_stage else kind
-        result["estimate"] = round(budget.estimate(rate_bound, bk), 2)
-        notify.emit("relaunching", run_id, kind=kind, lane=lane)
-        inst, offer = _wave_launch(prov, offers_fn,
-                                   name=_pod_name(
-                                       kind, run_id,
-                                       (_pod_hint(meta.get("domain"),
-                                                  meta.get("recipe"))
-                                        if not is_stage else
-                                        _pod_hint(parent=meta.get("from_run")))),
-                                   image=image, env=env, lk=lk,
-                                   run_id=run_id, kind=kind,
-                                   max_wait=_max_wait(max_wait))
-        pod_id = inst.id
-        result["instance"] = {"id": inst.id, "gpu": offer.gpu_id,
-                              "price_hr": offer.price_hr}
-        mc = (budget.estimate(offer.price_hr or rate_bound, bk) if is_stage
-              else (offer.price_hr or 0.0) * max_runtime / 60)
-        led.update(run_id, state="provisioning", instance_id=inst.id,
-                   base_url=getattr(inst, "base_url", "") or "",
-                   est_cost=round(mc, 4), price_hr=offer.price_hr or 0.0)
-        _watch(run_id, get_run, result, led, poll, started=time.time(),
-               max_runtime=max_runtime, prov=prov, inst_id=inst.id,
-               price_hr=offer.price_hr, max_cost=mc, keepalive=False,
-               put_run=put_run)
-        return result
-    except Exception as e:                                  # noqa: BLE001
-        if pod_id and _net_blip(e):
-            led.update(run_id, error=f"watch lost (network): "
-                       f"{str(e)[:140]} — pod kept; `qtrain watch` re-attaches")
-            result.update({"status": "unwatched", "error": str(e)[:200],
-                           "pod": pod_id})
-            notify.emit("watch_lost", run_id, pod=pod_id, kind=kind,
-                        relaunch=True, error=str(e)[:160])
-        else:
-            led.update(run_id, state="failed", error=str(e)[:400])
-            result.update({"status": "error", "error": str(e)})
-            notify.emit("run_failed", run_id, error=str(e)[:300],
-                        relaunch=True)
-        return result
-    finally:
-        if pod_id and not result.get("unwatched"):
-            try:
-                result["terminated"] = bool(
-                    get_provider(provider).terminate(pod_id))
-            except Exception as e:                          # noqa: BLE001
-                result["terminate_error"] = str(e)
+    return _reap_ops.relaunch(run_id, poll=poll, max_runtime=max_runtime,
+                              max_wait=max_wait)
 
 
 def janitor_once(provider: str = "local", *, grace: int | None = None,
                  stale_after: int = 900, dry: bool = False) -> dict:
-    """One idempotency sweep (SPEC 14): reap pods with no active task,
-    then relaunch stale pending-but-unlaunched runs. Deliberately does
-    NOT re-watch open provisioning/running rows — those belong to a live
-    dispatch or to boot-resume; a second watcher would race the harvest."""
-    out: dict = {"provider": provider}
-    try:
-        r = reap(provider, grace=grace, dry=dry)
-        out["reaped"] = r["killed"]
-        out["kept"] = r["kept"]
-    except Exception as e:                                  # noqa: BLE001
-        out["reap_error"] = str(e)[:200]
-    led = Ledger(ROOT / "state" / "ledger.db")
-    # A pending row is only a GHOST once its original dispatch can no
-    # longer be launching: capacity-waits run up to QTRAIN_MAX_WAIT
-    # (default 1800 s). Relaunching inside that window = double launch.
-    horizon = max(stale_after,
-                  int(os.environ.get("QTRAIN_MAX_WAIT", "1800")) + 120)
-    cutoff = time.time() - horizon
-    out["relaunched"] = []
-    for row in led.list():
-        if (row["state"] == "pending" and not row["instance_id"]
-                and row["created_at"] < cutoff
-                and (row["provider"] or "local") == provider):
-            if dry:
-                out["relaunched"].append({"run_id": row["run_id"],
-                                          "dry": True})
-                continue
-            r2 = relaunch(row["run_id"])
-            out["relaunched"].append({"run_id": row["run_id"],
-                                      "status": r2.get("status")
-                                      or "watched to completion"})
-    # STALE-CLAIM HEAL (da62ed class): rows whose dispatch can no longer
-    # be watching — pod deadline + grace passed — are nobody's property.
-    # resume() now does the right thing on such rows: harvest a terminal
-    # manifest if the lane holds one, else close the row failed AND
-    # terminate the pod it claims (the zombie a deadman-without-kill-env
-    # cannot stop). An unrun janitor is folklore; run this on a timer
-    # (bin/supervise) or from cron.
-    out["healed"] = []
-    for row in led.list():
-        if (row["state"] not in ("provisioning", "running", "uploading")
-                or not row["instance_id"]
-                or (row["provider"] or "local") != provider):
-            continue
-        try:
-            spec = json.loads(row["spec_json"] or "{}")
-        except ValueError:
-            spec = {}
-        deadline = (row["created_at"]
-                    + int(spec.get("max_runtime") or 3600)
-                    + max(stale_after, 120))
-        # TERMINAL TRUTH NEEDS NO DEADLINE: a published manifest means
-        # the job is OVER — waiting out the full pod runtime (20h for an
-        # F1 run) only lets a parked revived pod bill (v0.5.2 idles it;
-        # idle still costs). Past stale_after a LIVE watcher would have
-        # harvested a landed manifest already, so probing it is race-
-        # free: manifest present -> heal now; absent -> deadline rules.
-        if time.time() < deadline:
-            if time.time() < row["created_at"] + max(stale_after, 120):
-                continue
-            raw = None
-            try:
-                if provider == "local":
-                    raw = storage.host_get(f"runs/{row['run_id']}/manifest.json")
-                elif provider == "runpod" and storage.vol_cfg():
-                    raw = storage.vol_get(f"runs/{row['run_id']}/manifest.json")
-                else:
-                    raw = storage.get_object(f"runs/{row['run_id']}/manifest.json")
-            except Exception:                                  # noqa: BLE001
-                raw = None
-            if raw is None:
-                continue          # still training (or lane quiet): the
-                                  # deadline is the honest wait
-        if dry:
-            out["healed"].append({"run_id": row["run_id"], "dry": True})
-            continue
-        r2 = resume(row["run_id"], poll=5, max_runtime=120)
-        out["healed"].append({"run_id": row["run_id"],
-                              "status": r2.get("status"),
-                              "terminated": r2.get("terminated")})
-        notify.emit("healed", row["run_id"], kind=row["kind"],
-                    status=r2.get("status"),
-                    note="janitor: terminal lane manifest harvested "
-                         "before pod deadline"
-                    if time.time() < deadline else
-                    "janitor: stale claim past pod deadline")
-    return out
-
+    return _reap_ops.janitor_once(provider, grace=grace,
+                                  stale_after=stale_after, dry=dry)
 
 def _sha(path: Path) -> str:
     return storage.sha256_file(path)
@@ -1064,67 +620,6 @@ def render_config(recipe: Path, overrides: dict, dataset_name: str,
         report["forced"] = {k: {"declared": v, "forced": cfg[k]}
                             for k, v in declared.items() if cfg[k] != v}
     return yaml.safe_dump(cfg, sort_keys=False)
-
-
-def _harvest(run_id: str, manifest_raw: bytes, get_run, led: Ledger,
-             result: dict) -> None:
-    """Terminal-lane logic shared by submit() and resume(): verify, store,
-    ledger. Raises on artifact corruption (state stays failed-able).
-
-    VERDICT-THENS-MIRROR ordering (267033 heal, 2026-11-30): the
-    manifest's own status IS the run's verdict and lands on the ledger
-    BEFORE any local mirror work. A mirror/download transport failure
-    after a succeeded manifest must never rewrite that verdict — the
-    lane copy is durable and is what stages/register read; the local
-    tar is a cache. Only a REAL integrity violation (sha mismatch)
-    escalates: it flips succeeded->failed, because it proves the bytes
-    are NOT what the run shipped."""
-    manifest = json.loads(manifest_raw)
-    ok = manifest.get("status") == "succeeded"
-    local = ROOT / "runs" / run_id
-    local.mkdir(parents=True, exist_ok=True)
-    (local / "manifest.json").write_bytes(manifest_raw)
-    if ok:
-        # VERDICT FIRST: a succeeded manifest is terminal truth.
-        led.update(run_id, state="done",
-                   artifact_uri=f"runs/{run_id}/artifacts.tar.gz")
-        result.update({"status": "succeeded",
-                       "artifacts": len(manifest.get("artifacts", {}))})
-        # MIRROR SECOND: best-effort local cache. Transport faults are
-        # logged as note, never as a verdict change.
-        try:
-            tar = get_run(f"runs/{run_id}/artifacts.tar.gz")
-            assert tar is not None
-            got = hashlib.sha256(tar).hexdigest()
-            (local / "artifacts.tar.gz").write_bytes(tar)
-            log = get_run(f"runs/{run_id}/run.log")   # forensic trail
-            if log:
-                (local / "run.log").write_bytes(log)
-        except Exception as e:                       # noqa: BLE001
-            led.merge_spec(run_id, mirror_note=(
-                f"local cache incomplete ({str(e)[:120]}); lane copy "
-                "intact — verdict stands, mirror can be re-pulled"))
-            result["mirror"] = "incomplete"
-            return
-        want = str(manifest.get("artifacts_tar_sha256", "")).removeprefix("sha256:")
-        if want and got != want:
-            # integrity violation escalates: bytes on the lane differ
-            # from what the run shipped — that IS a failed outcome.
-            led.update(run_id, state="failed",
-                       error=f"artifact sha mismatch: {got} != {want}")
-            result.update({"status": "failed",
-                           "problems": ["artifact sha mismatch"]})
-            return
-        result["local"] = str(local)
-    else:
-        led.update(run_id, state="failed",
-                   error=str(manifest.get("problems"))[:400])
-        try:
-            log = get_run(f"runs/{run_id}/run.log") or b""
-            (local / "run.log").write_bytes(log[-20000:])
-        except Exception:                            # noqa: BLE001
-            pass
-        result.update({"status": "failed", "problems": manifest.get("problems")})
 
 
 OPEN_STATES = ("pending", "verified", "provisioning", "running", "uploading")
@@ -1864,441 +1359,6 @@ def submit(domain: str, recipe: Path, *, model: str = "", mini: bool = False,
 # GPU kinds 10 was never validated against the 4B pilots. Every GPU stage
 # now DECLARES its floor — labeled PRIOR where no pilot has measured it.
 # DEFAULT_MIN_VRAM remains only as the loud fallback for unlisted kinds.
-DEFAULT_MIN_VRAM = 10
-STAGE_SPECS = {
-    "merge": {"script": "merge_adapter.py", "needs_base": True,
-              "min_vram": 12,       # PRIOR: base bf16 (4B ~8GB) + deltas +
-                                    # save headroom; pilot data corrects it
-              "required": ["config.json", "model.safetensors",
-                           "merge_stats.json"],
-              "max_price_hr": 0.80},
-    # R15 (docs/ORACLES.md): contrast activations -> behavior direction;
-    # soft mode emits a steering-LoRA spec (rides the vLLM lane), hard
-    # mode projects W <- W(I - vv^T). Fuel: `synth contrasts`. The lane
-    # ships the pod payload; probe forward-passes run torch-side when
-    # the image provides it — direction math is pure python (tested).
-    "ablate": {"script": "ablate.py", "needs_base": True,
-               "min_vram": 12, "required": ["steer.json"],
-               "max_price_hr": 0.80},
-    # preludes now carry ONLY the dependency stack (pip drift-fixes until
-    # p-v0.1.4+ images land via CI); the stage scripts + util.py ride along
-    # as sha-verified file inputs (see submit_stage), so script fixes NEVER
-    # wait on an image rebuild.
-    "onnx": {"script": "export_onnx.py", "required": ["model.onnx"],
-             "min_vram": 0,   # CPU workload — no VRAM floor (was: silent 10)
-             "max_price_hr": 0.80,
-             # torch 2.6: newer torches dropped the symbolic_opset14
-             # symbols optimum 1.x imports; optimum 2.x dropped the
-             # exporters extra entirely.
-             # PROBE CLOSED 2026-11-25 (9aea4b + 32606b): for qwen3_5_text
-             # this pin-set is an IMPOSSIBLE triangle — new transformers
-             # breaks optimum 1.x at import (is_tf_available removed),
-             # old transformers cannot LOAD the hybrid config. No pin
-             # reaches optimum's support list at all. Edge target for the
-             # qwen3.5 family is GGUF (SPEC 13al); ONNX here stays for
-             # optimum-era families (smollm2 etc.).
-             "prelude": "pip install --no-cache-dir -q --index-url https://download.pytorch.org/whl/cpu 'torch==2.6.*'"
-                        " && pip install --no-cache-dir -q 'optimum[exporters]<2' onnx"},
-    "int8": {"script": "quantize_onnx.py", "required": ["model.int8.onnx"],
-             "min_vram": 0,   # CPU workload — same audit finding as onnx
-             "max_price_hr": 0.80,
-             "prelude": "pip install --no-cache-dir -q onnx"},
-    # HOLDOUT STAGE (SPEC 13am): teacher-forced NLL on the content-hashed
-    # unseen split, against the train run's adapter bytes. Post-train by
-    # design — this axolotl rejects eval_strategy at val_set_size==0 and
-    # a random val split would violate the stability law. Retroactive:
-    # any historical train run can be scored after the fact.
-    # image: "trainer" — 45efe0 died KeyError 'qwen3_5' on the
-    # postproc-gpu stack (transformers 4.57.6 predates the hybrid arch);
-    # the trainer image knows this generation AND ships peft (axolotl
-    # dependency), so no prelude. e7712c (missing peft) taught the same
-    # lesson from the other side.
-    "holdout": {"script": "holdout_loss.py", "needs_base": True, "gpu": True,
-                "min_vram": 12,   # PRIOR: 4B base + adapter scoring; the
-                                  # 10GB floor was never validated at 4B
-                "image": "trainer", "required": ["holdout.json"],
-                "max_price_hr": 0.85},
-    "awq": {"script": "quantize_awq.py", "required": ["config.json"],
-            "gpu": True, "needs_dataset": True,
-            "image": "trainer",
-            # 45efe0-class LAW, RE-PROVEN by 5a9084 (2026-11-29): the
-            # postproc image's transformers predates the qwen3.5 hybrid
-            # — AutoTokenizer on a merged tar dies 'Tokenizer class
-            # Qwen3_5Tokenizer does not exist'. Trainer image fixes the
-            # arch but ships NO pip IN THE VENV (597cf1: 'sh: 1: pip:
-            # not found' for bare pip; 576ec5: '/workspace/axolotl-venv/
-            # bin/python: No module named pip' for python -m pip) —
-            # ensurepip bootstraps pip INTO THE VERY INTERPRETER that
-            # runs the script (cross-interpreter installs would land in
-            # the wrong site-packages; --upgrade makes an old bundled
-            # pip usable). 6709e3 law: llmcompressor stays pinned to
-            # 0.11.0 — the QM-field introspection was written against
-            # it. NO cu128 swap: the trainer torch is Blackwell-proven
-            # (F1 trained on RTX PRO 4500, bfa979 scored on PRO 4000) —
-            # replacing a measured-working torch is the clobbering kind
-            # of fix this repo keeps logging.
-            # Trainer image: arch-aware transformers (5.22.0, axolotl's
-            # own pin — proven by F1) but NO pip in the venv (597cf1:
-            # 'sh: 1: pip: not found'; 576ec5: '/workspace/axolotl-venv/
-            # bin/python: No module named pip'). ensurepip bootstraps it
-            # (52e877: 'Successfully installed pip-25.0.1' — WORKED).
-            # THE RANGE IMPOSSIBILITY, measured 2026-11-29:
-            #  - llmcompressor latest stable = 0.15.0 (PyPI), requiring
-            #    'transformers>=5.15,<=5.21';
-            #  - qwen3_5 is ABSENT in transformers v5.21.0 (raw-github
-            #    404 on modeling_/configuration_ files); the arch needs
-            #    the image-native 5.22.0;
-            #  - so NO supported combination loads qwen3.5 — installing
-            #    any release the supported way downgrades transformers
-            #    below the arch floor and the venv self-collides (52e877:
-            #    pinned 0.11.0 [the postproc image's baked fossil] ->
-            #    tf 4.57.6 + torch 2.11 -> 'StrictDataclassFieldValidation
-            #    Error' on import, 122-line log, zero output).
-            # This prelude probes the ONE-MINOR-OVER escape hatch with
-            # the FULL direct closure (pypi.org metadata, 2026-11-29):
-            # llmcompressor==0.15.0 + compressed-tensors==0.20.1 (its
-            # exact pin, ABSENT from the venv — next import wall) +
-            # loguru (pilot5's actual death: ModuleNotFoundError).
-            # All three --no-deps: tf/torch NEVER touched, the image's
-            # coherent tf-5.22 stack stays whole; compressed-tensors
-            # 0.20.1's own metadata caps transformers at NOTHING
-            # ('>=4.45'), so 52e877's collision was a downgrade
-            # artifact, not code incompatibility. Verdict lands in the
-            # FIRST log lines (stack echo ~2s after boot). Registry
-            # (corpora recipes/_families.yaml awq) flips to true (this
-            # run's evidence) or false (this run's death) on the result.
-            # 6709e3 law honored: every leg pinned to exact versions.
-            "prelude": "python -m ensurepip --upgrade 2>&1 | tail -1;"
-                       " python -m pip install --no-cache-dir -q --no-deps"
-                       " llmcompressor==0.15.0 compressed-tensors==0.20.1"
-                       " loguru && python -c 'import"
-                       " transformers, llmcompressor; print(\"stack:\","
-                       " transformers.__version__, llmcompressor.__version__)'",
-            "max_price_hr": 0.80,
-            # PRIOR, deliberately generous: calibration forward-passes the
-            # base at full precision; 10 never met a 4B qwen3.5 (registry:
-            # awq untested on the hybrid — the pilot corrects this number)
-            "min_vram": 16},
-     # GGUF CONVERSION — the documented STAGE_SPECS["gguf"] fill-in (the
-     # recipe model-engines parked here: carriers/llama-cpp.md §"GGUF
-     # production pipeline", README "recipe ownership = the training lane").
-     # Input = the merge stage's bf16/f32 dir; output = GGUF (+ quant) +
-     # convert_stats.json receipt. CPU workload (converter loads on cpu,
-     # llama-quantize is cpu) — same min_vram=0 audit finding as onnx/int8.
-     # TOOLING LAW: convert_hf_to_gguf.py + gguf-py + llama-quantize live in
-     # the llama tree, NOT in the postproc image; the exec env must carry
-     # them (IQ_GGUF_CONVERT / IQ_LLAMA_SRC / IQ_LLAMA_QUANTIZE, or the
-     # engines/llama image layout /opt/convert + PATH). Until that image is
-     # published (digests.json "llama": "no registry image yet"), run
-     # provider=local on a board with the tree (nano0 /home/me/llama/src).
-     # Converts from MERGES only — convert_gguf.py refuses compressed-tensors
-     # (AWQ) inputs (quant-of-a-quant is forbidden, families ruling).
-    "gguf": {"script": "convert_gguf.py",
-             "required": ["model.gguf", "convert_stats.json"],
-             "min_vram": 0,   # CPU workload — no VRAM floor (as onnx/int8)
-             "max_price_hr": 0.80},
-    "serve-bench": {"script": "serve_bench.py",
-                    "required": ["serve_bench.json"],
-                    "gpu": True, "needs_dataset": False,
-                    "image": "trainer",
-                    # PARTIAL-gate stage (a12f10 law: PRODUCT exists !=
-                    # ENGINE serves it). The prelude NEVER pip-installs
-                    # into the axolotl venv — 52e877 died
-                    # 'StrictDataclassFieldValidationError' the moment a
-                    # resolver swapped torch/tf under a coherent stack.
-                    # vLLM is a whole torch world (2.14 + nvidia-*);
-                    # --target /tmp/vlibs keeps it in a private prefix
-                    # the image cannot import from, and the script sets
-                    # PYTHONPATH=/tmp/vlibs on the api_server CHILD
-                    # only. No `python -m venv` gamble either: whether
-                    # the axolotl interpreter ships the venv module is
-                    # an UNPROVEN image fact (5-death law). Disk: ~14
-                    # GB closure rides the default 30 GB pod disk.
-                    "prelude": "python -m ensurepip --upgrade 2>&1 | tail -1;"
-                               " python -m pip install -q --no-cache-dir"
-                               " --target /tmp/vlibs vllm==0.34.0"
-                               " && PYTHONPATH=/tmp/vlibs python -c 'import"
-                               " vllm, transformers, torch; print(\"stack:\","
-                               " vllm.__version__, transformers.__version__,"
-                               " torch.__version__)'",
-                    "max_price_hr": 0.80,
-                    # 45 PRIOR, deliberately generous: datacenter pip
-                    # of the full vLLM closure dominates (~10 min), boot
-                    # + first-request warmup ~10, probes minutes. The
-                    # obs median self-calibrates like awq's did.
-                    # EXEC-A/B UPDATE (2026-12-02, re-homed 2026-12-03):
-                    # when the corpora bench config ships (see
-                    # _bench_cfg_path — corpora/bench/ is authority),
-                    # the profile is NOT the
-                    # probe-era ~10 min the obs median remembers — base
-                    # download + 2×227 temp-0 chats run ~40-50 min on a
-                    # PRO-4000-class card, 2× that on a cheap Ada, and
-                    # the default kill threshold (= estimate, $0.15)
-                    # cap-murders it mid-run (9a0e10 died at 10.4 min,
-                    # the ad4662 holdout's failure shape). 9178f6 then
-                    # proved the RUNTIME half matters too: still
-                    # RUNNING, pod healthy, when the 3600s ceiling
-                    # killed it having spent $0.22 of its $1.50 cap.
-                    # Submit shape until the obs median absorbs
-                    # bench-profile samples: --max-runtime 9000
-                    # --max-cost 1.50.
-                    "min_vram": 16},
-}
-
-POSTPROC_PIN = ("ghcr.io/iqns-org/postproc"
-                "@sha256:e61e6254628793f5003b3a5aeb61b37d913065f11c474380e871fcfda5d361ac")
-POSTPROC_GPU_PIN = ("ghcr.io/iqns-org/postproc-gpu"
-                    "@sha256:905f4fe0bc64cd6eaca90f87f8d9a418b8b84e2dd17b0862eedf2bd0bec12b2d")
-
-
-def _postproc_image() -> str:
-    return os.environ.get("POSTPROC_IMAGE", POSTPROC_PIN)
-
-
-def _postproc_gpu_image() -> str:
-    return os.environ.get("POSTPROC_GPU_IMAGE", POSTPROC_GPU_PIN)
-
-
-def _stage_image(spec: dict) -> str:
-    """Stage image selection (SPEC 13am): 'trainer' rides the trainer
-    digest (its transformers knows the current generation's archs and
-    peft ships inside); everything else stays on the postproc pair."""
-    if spec.get("image") == "trainer":
-        return _image_ref()
-    return _postproc_gpu_image() if spec.get("gpu") else _postproc_image()
-
-
-def _trace_dataset(get_run, run_id: str, depth: int = 4) -> dict | None:
-    """Walk the artifact lineage upstream (stage -> stage -> train) until a
-    payload carries a dataset reference — calibration provenance is
-    inherited, never guessed."""
-    rid = run_id
-    for _ in range(depth):
-        raw = get_run(f"runs/{rid}/payload.json")
-        if not raw:
-            return None
-        p = json.loads(raw)
-        ds = p.get("dataset") or {}
-        if ds.get("path") or ds.get("url"):
-            return ds
-        nxt = None
-        for inp in p.get("inputs", []):
-            if inp.get("name") == "model":
-                src = inp.get("path") or inp.get("url") or ""
-                m = re.search(r"runs/([^/]+)/artifacts", src)
-                if m:
-                    nxt = m.group(1)
-        if nxt is None:
-            return None
-        rid = nxt
-    return None
-
-
-def _model_slug(base_model: str) -> str:
-    """Qwen/Qwen3.5-4B -> qwen3.5-4b — the slug the PAIR runner uses for
-    per-leg output dirs (same internal-base_model preference as
-    _pod_hint; the manifest artifact keys are the authority, this mirrors
-    the derivation for leg->recipe matching)."""
-    return re.sub(r"[^a-z0-9._-]+", "-",
-                  str(base_model).rsplit("/", 1)[-1].lower()).strip("-")
-
-
-def _pair_legs(get_run, run_id: str):
-    """Leg directory names in a run's artifact tar (PAIR layout stores
-    each adapter under <slug>/; single-leg runs store adapter files at
-    the tar root). Read from the MANIFEST (already on the lane) — a
-    346MB tar is never re-unpacked for layout discovery. The manifest
-    schema (agent finalize.build_manifest) is an `artifacts` dict
-    {path: {size, sha256}}; a files[] list shape is accepted as
-    fallback for foreign producers.
-    Returns: list of leg dirs ([] = definitively FLAT), or None when
-    the manifest is unreadable (unknown layout — the caller falls back
-    to the legacy flat contract instead of refusing a known-good arg)."""
-    try:
-        raw = get_run(f"runs/{run_id}/manifest.json")
-        if not raw:
-            return None
-        man = json.loads(raw)
-    except Exception:                              # noqa: BLE001
-        return None
-    # AGENT SCHEMA (finalize.py build_manifest): "artifacts" is a
-    # {path: {size,sha256}} dict — the primary. A "files:[{path}]" list
-    # is accepted defensively for other producers, but 752fced's claim
-    # that the LIVE manifests used it was WRONG (the dry runs it cites
-    # enumerated legs correctly through the artifacts dict — see the
-    # ce7d2a/313d0b/fe6293 refusal rows carrying real legs).
-    paths = list(man.get("artifacts") or {}) or [
-        f.get("path", "") for f in (man.get("files") or [])
-        if isinstance(f, dict)]
-    tops = {}
-    for k in paths:
-        parts = str(k).split("/")
-        if len(parts) > 1:
-            tops.setdefault(parts[0], set()).add(parts[1])
-    return sorted(d for d, fs in tops.items() if "adapter_config.json" in fs)
-
-
-def _recipe_base_from_row(run_id: str, leg: str = "") -> str:
-    """Best-effort base_model for stage auto-resolution: the from-run's
-    recorded recipe (corpora-relative since the provenance fix) is the
-    same file that drove training, so its base_model IS the base —
-    requiring --base to repeat it invites drift. PAIR LEGS: with a leg,
-    the winner is the recipe whose model slug matches (main or
-    pair_recipe) — resolving the 4B leg against the MAIN recipe would
-    merge a 4B adapter onto a 0.8B base. Swallows everything:
-    unknown/unreachable ledger is simply 'no base', and the caller's
-    validation error (which must fire BEFORE any I/O) is actionable."""
-    try:
-        led = Ledger(ROOT / "state" / "ledger.db")
-        row = led.get(run_id)
-        sp = json.loads((row or {}).get("spec_json") or "{}")
-        rec = sp.get("recipe")
-        if not rec:
-            # stage rows record the RESOLVED base_model on their own
-            # spec (auto-resolution at their submit) — the ledger's
-            # word beats a hand-typed --base (same anti-drift law);
-            # this closes the stage-of-stage dead-end that made
-            # `stage holdout --from-run <merge>` refuse honest inputs
-            return str(sp.get("base_model", ""))
-        if leg:
-            for key in ("pair_recipe", "recipe"):
-                rp = sp.get(key)
-                if not rp:
-                    continue
-                try:
-                    bm = str((yaml.safe_load(resolve_recipe(rp).read_text())
-                              or {}).get("base_model", ""))
-                except Exception:                  # noqa: BLE001
-                    continue
-                if bm and _model_slug(bm) == leg:
-                    return bm
-        p = resolve_recipe(rec)
-        return str((yaml.safe_load(p.read_text()) or {}).get(
-            "base_model", ""))
-    except Exception:                                  # noqa: BLE001
-        return ""
-
-
-def _lineage_base(led: Ledger, run_id: str, depth: int = 4) -> str:
-    """Walk the artifact lineage (stage -> stage -> train) until a base
-    model is known: stage rows record base_model, train rows via their
-    recipe. Registry gating uses this — the family must come from the
-    actual lineage, never from a caller's memory."""
-    cur, seen = run_id, set()
-    while cur and depth > 0 and cur not in seen:
-        seen.add(cur)
-        row = led.get(cur)
-        if not row:
-            break
-        spec = json.loads(row["spec_json"])
-        if spec.get("base_model"):
-            return spec["base_model"]
-        if spec.get("recipe"):
-            b = _recipe_base_from_row(cur)
-            if b:
-                return b
-        cur = spec.get("from_run", "")
-        depth -= 1
-    return ""
-
-
-# BAKING STATUS: the (ar) audit asks whether laws are machines or
-# folklore. Three were folklore; they are now machines (13ar/av):
-# EST_VERSION (budget contamination), merge_law_error (no-op refusal),
-# hygiene.classify (proven-junk-only deletion). The pod-kill env
-# (QTRAIN_POD_STOP_*) and the holdout bucketing law below still carry
-# their audit pointers in (av)/(au) until wired — a constant is the
-# first draft of a machine.
-HOLDOUT_LAW = 2      # 1 = row-content hash (c3d7027: leaked templated
-                     # families); 2 = template-key bucketing
-
-
-def _holdout_fresh(led: Ledger, get_run, from_run: str) -> str:
-    """Domain at the head of the lineage (train row's spec carries it —
-    stage rows reference the parent). The rebase input: re-split NOW."""
-    cur = from_run
-    for _ in range(6):
-        row = next((r for r in led.list(include_terminal=True)
-                    if r["run_id"] == cur), None)
-        if row is None:
-            break
-        spec = json.loads(row["spec_json"] or "{}")
-        if spec.get("domain"):
-            return spec["domain"]
-        cur = spec.get("from_run") or ""
-    raise ProviderError(f"no domain in the lineage of {from_run}")
-
-
-def _lineage_holdout(get_run, run_id: str, depth: int = 5) -> dict | None:
-    """Walk the artifact lineage (stage -> stage -> train) to the payload
-    carrying the holdout input (SPEC 13am). Volume-lane payloads only:
-    a presign-era holdout URL is expired. None -> caller refuses
-    honestly (never a silent zero-eval)."""
-    cur = run_id
-    while cur and depth > 0:
-        depth -= 1
-        try:
-            raw = get_run(f"runs/{cur}/payload.json")
-            payload = json.loads(raw) if raw else {}
-        except Exception:                              # noqa: BLE001
-            payload = {}
-        for i in payload.get("inputs", []):
-            name = str(i.get("name", ""))
-            if "holdout" in name and i.get("sha256") and i.get("path"):
-                return {"name": "holdout.jsonl", "path": i["path"],
-                        "sha256": i["sha256"]}
-        cur = payload.get("meta", {}).get("from_run", "") \
-            or payload.get("from_run", "")
-    return None
-
-
-def _bench_cfg_path():
-    """Construction-lane bench config, NEW-HOME-FIRST (2026-12-03
-    restructure: authored eval is authority and lives in
-    corpora/bench/; the training tmp path is a migration fallback,
-    last-looked-for, never authoritative). None = no bench to ship.
-
-    QTRAIN_BENCH_PATH overrides wholesale (phase-0 reword twin,
-    2026-12-04): an explicit config pointing at NOTHING must fail LOUD —
-    a silent fallback to the default bench would grade the wrong yard-
-    stick under the wrong receipt, and a silent None would downgrade
-    the run to legacy probes with a happy-looking manifest."""
-    ov = (os.environ.get("QTRAIN_BENCH_PATH") or "").strip()
-    if ov:
-        p = Path(ov)
-        if not p.is_file():
-            raise RuntimeError(f"QTRAIN_BENCH_PATH={ov!r} is not a file — "
-                               "fix the path (a typo must not silently "
-                               "swap or drop the bench)")
-        return p
-    for cand in (corpora_dir() / "bench" / "construction.json",
-                 ROOT / "tmp" / "kb-bench" / "construction.json"):
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _bench_ship() -> bool:
-    """Exec-A/B profile predicate (2026-12-02): the bench ships whenever
-    the workstation has BOTH the bench config and the relocatable scorer
-    trio — submit_stage and preflight must agree on this, so it lives
-    once, here."""
-    bc = _bench_cfg_path()
-    return bc is not None and all(
-        (ROOT / rel).is_file() for rel in
-        ("orchestrator/bench.py", "src/ir-compile.py",
-         "src/ir-check-scenarios.py", "src/ir-ast-sanity.py"))
-
-
-def budget_kind(kind: str) -> str:
-    """Budget/estimation PROFILE key for a stage kind: serve-bench with
-    the exec bench is ~65 min of work, not the probe-era ~10 min the
-    bare kind's obs median remembers — conflating them cap-murdered
-    9a0e10 (serve-bench-exec law, 2026-12-02)."""
-    return "serve-bench-exec" if kind == "serve-bench" and _bench_ship() \
-        else kind
-
-
 def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                  provider: str = "local", max_runtime: int = 3600,
                  max_cost: float | None = None, poll: int = 15,
@@ -2768,155 +1828,56 @@ def submit_stage(kind: str, from_run: str, *, base_model: str | None = None,
                 result["terminate_error"] = str(e)
 
 
-# PIPELINE DEFAULTS REPORT (assumption audit leg 2, 2026-11-27): the
-# stage/budget/hygiene side of the guidance-vs-law doctrine. ONE function
-# object serves the MCP tool and the CLI `defaults` command — mint/check
-# drift is the r2 lesson, applied to REPORTING too.
+from . import reports as _reports  # noqa: E402
+
+
 def pipeline_report(kind: str | None = None) -> dict:
-    """Every DEFAULT the stage/budget machinery applies: per-stage
-    contracts (gate files, DECLARED min_vram with PRIOR labels,
-    ceilings), estimate basis (observed vs static-prior vs fallback-30),
-    env knobs, and the law notes (deadman re-arm, holdout modulo). The
-    silent min_vram=10 this replaced EXCLUDED cheap cards for CPU-only
-    kinds and was never validated for 4B — defaults must be declared,
-    labeled, and visible, never assumed."""
-    specs = {}
-    for k, spec in STAGE_SPECS.items():
-        if kind and k != kind:
-            continue
-        specs[k] = {"gate_required": spec["required"],
-                    "min_vram": spec.get("min_vram", DEFAULT_MIN_VRAM),
-                    "min_vram_declared": "min_vram" in spec,
-                    "max_price_hr": spec.get("max_price_hr"),
-                    "gpu": bool(spec.get("gpu")),
-                    "needs_base": bool(spec.get("needs_base")),
-                    "needs_dataset": bool(spec.get("needs_dataset")),
-                    "image": spec.get("image", "postproc(-gpu)"),
-                    "est": budget.est_basis(k)}
-    return {
-        "stages": specs,
-        "train": {"default_max_runtime_s": 3600, "mini_lines": MINI_LINES,
-                  "est": budget.est_basis("train"),
-                  "rate_ceiling": float(os.environ.get("QTRAIN_MAX_PRICE_HR",
-                                                       "1.50")),
-                  "presign_hours": 48},
-        "budget": {"margin": budget.MARGIN, "total": budget.TOTAL,
-                   "reserve": budget.RESERVE,
-                   "knobs": ["QTRAIN_BUDGET", "QTRAIN_BUDGET_MARGIN",
-                             "QTRAIN_RESERVE", "QTRAIN_MAX_PRICE_HR",
-                             "QTRAIN_DEADMAN_GRACE_S", "QTRAIN_REAP_GRACE"]},
-        "deadman": {"grace_s": float(os.environ.get("QTRAIN_DEADMAN_GRACE_S",
-                                                    "600")),
-                    "law": "13an; re-armed 86d5e9a; wiring test-pinned"},
-        "holdout": {"modulo": 50, "law_version": HOLDOUT_LAW,
-                    "law": "v2 template-keyed (13am); changing the modulo "
-                           "RESHUFFLES historical splits — cut a law "
-                           "version, never a quiet edit (c3d7027)"},
-        "assumption_doctrine": "defaults are labeled PRIOR or cited; "
-                               "silent forcing is a bug; refusals need "
-                               "burned evidence + bypass codes",
-    }
+    return _reports.pipeline_report(
+        kind, stage_specs=STAGE_SPECS, budget_mod=budget,
+        holdout_law=HOLDOUT_LAW, mini_lines=MINI_LINES)
 
 
 def preflight(kind: str = "train", *, provider: str = "local",
               max_price_hr: float | None = None,
               max_runtime: int = 3600, pair: bool = False,
               pair_mode: str = "concurrent") -> dict:
-    """Read-only decision report (the plan's `--preflight`): which cards
-    pass the fit, what the estimate/kill threshold would be, gate verdicts
-    — launches NOTHING, writes NOTHING. Answers 'what would this job
-    cost, on what' before committing a cent. pair=True applies the PAIR
-    VRAM floor (co-tenant sizing PRIOR, see PAIR_MIN_VRAM)."""
-    led = Ledger(ROOT / "state" / "ledger.db")
-    prov = get_provider(provider)
-    out: dict = {"kind": kind, "provider": provider}
-    try:
-        raw_catalog = prov.catalog()
-    except Exception as e:                             # noqa: BLE001
-        out["decision"] = f"refuse: catalog unavailable: {str(e)[:160]}"
-        return out
-    is_stage = kind in STAGE_SPECS
-    if is_stage:
-        spec = STAGE_SPECS[kind]
-        pool = [o for o in raw_catalog if o.secure]
-        for pat in spec.get("arch_exclude", []):
-            pool = [o for o in pool if pat.lower() not in o.gpu_id.lower()]
-        ceiling = (max_price_hr if max_price_hr is not None
-                   else spec.get("max_price_hr", 1.50))
-        vram_floor = spec.get("min_vram", DEFAULT_MIN_VRAM)
-        assumed = [] if "min_vram" in spec else [
-            f"min_vram={vram_floor} is the FALLBACK default — this stage "
-            "declares no floor (assumption audit 2026-11-27)"]
-        offers, best = budget.fits(pool, vram_floor, ceiling)
-    else:
-        ceiling = (max_price_hr if max_price_hr is not None
-                   else float(os.environ.get("QTRAIN_MAX_PRICE_HR", "1.50")))
-        assumed = ([] if max_price_hr is not None else
-                   [f"ceiling ${ceiling:.2f}/hr from "
-                    "QTRAIN_MAX_PRICE_HR default (right-sizing prior, "
-                    "13q)"])
-        all_ = raw_catalog
-        if pair:
-            _floor = (PAIR_SEQ_MIN_VRAM if pair_mode == "sequential"
-                      else PAIR_MIN_VRAM)
-            all_ = [o for o in all_ if (o.vram_gb or 0) >= _floor]
-            assumed.append(f"pair floor ({pair_mode}): vram >= {_floor}GB "
-                           "(measured receipts da62ed/d90d9a/9ddeb5; "
-                           "QTRAIN_PAIR_MIN_VRAM/_SEQ_ to retune)")
-        if storage.vol_cfg():
-            all_ = [o for o in all_ if o.secure]
-        offers = sorted((o for o in all_
-                         if (o.price_hr or 0.0) <= ceiling),
-                        key=lambda o: o.price_hr or 0.0)
-        best = min((o.price_hr for o in all_ if o.price_hr), default=None)
-    out["ceiling_hr"] = ceiling
-    out["assumed"] = assumed
-    out["est_basis"] = budget.est_basis(
-        budget_kind(kind) if is_stage else "train")
-    out["candidates"] = [{"gpu": o.gpu_id, "price_hr": o.price_hr,
-                          "vram_gb": o.vram_gb} for o in offers[:5]]
-    if not offers:
-        cheap = f"${best:.2f}/hr" if best is not None else "none"
-        out["decision"] = (f"refuse: no in-stock offer within "
-                           f"${ceiling:.2f}/hr (cheapest fit: {cheap})")
-        return out
-    profile = budget.estimate(offers[0].price_hr or 0.0,
-                              kind if is_stage else "train")
-    # UNITS LAW (425e6c): max_runtime is SECONDS — the train launch path
-    # kills at price*runtime/3600; this report must quote the SAME
-    # number or preflight lies by 60x (the original bug's shape, reborn
-    # here). 658ab2 calibration: the GATE number is likewise bounded by
-    # that cap (never optimistic), while stage kills stay profile-based
-    # — preflight mirrors the launch arithmetic for BOTH kinds.
-    kill = (profile if is_stage
-            else budget.worst_case(offers[0].price_hr or 0.0, max_runtime))
-    est = profile if is_stage else max(profile, kill)
-    opens = [r.get("est_cost") or 0.0 for r in led.list()
-             if r["state"] in budget.BILLED]
-    why = budget.aggregate_gate(opens, est)
-    bal = None
-    if provider == "runpod":
-        try:
-            bal = prov.balance()
-        except Exception:                            # noqa: BLE001
-            pass
-    why = why or budget.balance_gate(bal, est)
-    out.update({"balance": bal, "estimate": round(est, 2),
-                "kill_threshold": round(kill, 2),
-                "open_projected": round(sum(opens), 2),
-                "decision": why or
-                f"launch {offers[0].gpu_id} @ ${offers[0].price_hr}/hr"})
-    return out
+    return _reports.preflight(
+        kind, provider=provider, max_price_hr=max_price_hr,
+        max_runtime=max_runtime, pair=pair, pair_mode=pair_mode,
+        root=ROOT, get_provider_fn=get_provider, storage_mod=storage,
+        budget_mod=budget, stage_specs=STAGE_SPECS,
+        pair_min_vram=PAIR_MIN_VRAM, pair_seq_min_vram=PAIR_SEQ_MIN_VRAM,
+        budget_kind_fn=budget_kind)
+from . import stage_specs as _stage_specs  # noqa: E402
+from .stage_specs import (  # noqa: E402,F401
+    DEFAULT_MIN_VRAM, HOLDOUT_LAW, IMAGE_PIN, IMAGE_TAG, POSTPROC_GPU_PIN,
+    POSTPROC_PIN, STAGE_SPECS, _holdout_fresh, _image_ref, _image_tag,
+    _lineage_holdout, _model_slug, _pair_legs, _postproc_gpu_image,
+    _postproc_image, _trace_dataset,
+)
 
 
-IMAGE_PIN = ("ghcr.io/iqns-org/trainer"
-             "@sha256:226d915dbe5dddc2db69caf3c159a827b8686e5ea9d6f6dd5450ab5bb872acec")
-IMAGE_TAG = "v0.5.3"
+def _stage_image(spec: dict) -> str:
+    return _stage_specs._stage_image(spec)
 
 
-def _image_ref() -> str:
-    return os.environ.get("TRAINER_IMAGE", IMAGE_PIN)
+def _recipe_base_from_row(run_id: str, leg: str = "") -> str:
+    return _stage_specs._recipe_base_from_row(
+        run_id, leg, root=ROOT, resolve_recipe_fn=resolve_recipe)
 
 
-def _image_tag() -> str:
-    return os.environ.get("TRAINER_IMAGE_TAG", IMAGE_TAG)
+def _lineage_base(led: Ledger, run_id: str, depth: int = 4) -> str:
+    return _stage_specs._lineage_base(
+        led, run_id, depth, recipe_base_fn=_recipe_base_from_row)
+
+
+def _bench_cfg_path():
+    return _stage_specs._bench_cfg_path(root=ROOT, corpora_dir_fn=corpora_dir)
+
+
+def _bench_ship() -> bool:
+    return _stage_specs._bench_ship(root=ROOT, cfg_path_fn=_bench_cfg_path)
+
+
+def budget_kind(kind: str) -> str:
+    return _stage_specs.budget_kind(kind, bench_ship_fn=_bench_ship)
